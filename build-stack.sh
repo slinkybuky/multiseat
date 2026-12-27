@@ -11,6 +11,13 @@ mkdir -p $STACK
 tar -C "$WORK" -xzf "$TAR"
 cd "$WORK"
 make -C tomlc99 install prefix=$STACK
+mkdir -p $STACK/lib/pkgconfig  # tomlc99 ships no .pc file, which meson needs
+printf 'Name: libtoml
+Description: TOML parser
+Version: 1.0
+Cflags: -I%s/include
+Libs: -L%s/lib -ltoml
+' "$STACK" "$STACK" > $STACK/lib/pkgconfig/libtoml.pc
 meson setup drm-lease-manager/build drm-lease-manager --prefix=$STACK --libdir=lib
 ninja -C drm-lease-manager/build install
 mkdir -p labwc/subprojects && rm -rf labwc/subprojects/wlroots && mv wlroots labwc/subprojects/wlroots
