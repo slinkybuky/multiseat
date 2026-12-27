@@ -126,6 +126,50 @@ class GuiTests(unittest.TestCase):
             os.environ["XDG_CACHE_HOME"] = self._old_cache
         self.temporary.cleanup()
 
+    def test_single_gpu_drops(self):
+        from PyQt6.QtCore import QMimeData, QPoint, Qt
+        from PyQt6.QtGui import QDragEnterEvent, QDropEvent
+        from multiseat.gui.simple import SimpleWindow, SeatDrop, DeviceLabel, MIME_DEVICE
+
+        host = make_host()
+        host.cards = [replace(host.cards[0], connected=("card0-DP-1", "card0-DP-2"),
+                              connectors=("card0-DP-1", "card0-DP-2"))]
+        layout = make_layout()
+        for device in layout.devices:
+            device.seat_id = "seat0"
+        layout.devices = [d for d in layout.devices if d.category != "monitor"]
+        for i in (1, 2):
+            path = f"/sys/class/drm/card0-DP-{i}"
+            layout.devices.insert(i - 1, Device(
+                id=f"monitor:{i}", kind="Monitor", name="Identical panel",
+                path=path, seat_id="seat0", connected=True,
+                attrs={"card": "card0", "connector": f"DP-{i}",
+                       "lease": f"card0-DP-{i}", "sysfs": path}))
+        window = SimpleWindow(layout=layout, host=host, layout_path=self.root / "simple.json",
+                              discover=lambda: [replace(d) for d in layout.devices], hotplug=False)
+        self.addCleanup(window.close)
+        window.show()
+        self.app.processEvents()
+        for key in ("monitor:2", "input:living"):
+            board = window.board.widget()
+            label = next(w for w in board.findChildren(DeviceLabel) if w.device_id == key)
+            if key == "monitor:2":
+                self.assertIn("card0 / DP-2", label.text())
+            target = next(w for w in board.findChildren(SeatDrop) if w.seat_id == "seat1")
+            mime = QMimeData()
+            mime.setData(MIME_DEVICE, key.encode())
+            args = (Qt.DropAction.MoveAction, mime, Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier)
+            pos = QPoint(10, 10)
+            self.app.sendEvent(target, QDragEnterEvent(pos, *args))
+            drop = QDropEvent(pos.toPointF(), *args)
+            self.app.sendEvent(target, drop)
+            self.assertTrue(drop.isAccepted())
+            self.app.processEvents()
+            self.assertIn(key, [d.id for d in window.layout.devices_for("seat1")])
+        self.assertEqual(window.layout.devices[0].seat_id, "seat0")
+        self.assertEqual([s.display_mode for s in window.layout.seats], ["lease", "lease"])
+
     def test_window_reflects_the_layout(self) -> None:
         self.assertEqual(len(self.window._cards), 2)
         self.assertEqual(self.window.table.rowCount(), len(self.layout.devices))

@@ -117,7 +117,7 @@ class SeatCard(QFrame):
     removed = pyqtSignal(str)
     duplicated = pyqtSignal(str)
     appsRequested = pyqtSignal(str)
-    deviceDropped = pyqtSignal(str, str)  # seat id, device id
+    deviceDropped = pyqtSignal(str, str)  # device id, seat id
 
     def __init__(
         self,
@@ -389,7 +389,7 @@ class SeatCard(QFrame):
         if event.mimeData().hasFormat(MIME_DEVICE):
             device_id = bytes(event.mimeData().data(MIME_DEVICE)).decode()
             event.acceptProposedAction()
-            self.deviceDropped.emit(self.seat.id, device_id)
+            self.deviceDropped.emit(device_id, self.seat.id)
 
 
 class DeviceTable(QTableWidget):

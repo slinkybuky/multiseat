@@ -60,10 +60,14 @@ def _systemd_run(data: dict[str, Any]) -> list[str]:
     if restart:
         argv.append(f"--property=Restart={restart}")
     argv.append("--property=RestartSec=1")
-    if data.get("after"):
-        argv.append(f"--property=After={data['after']}")
-    if data.get("part_of"):
-        argv.append(f"--property=PartOf={data['part_of']}")
+    def service_name(name: str) -> str:
+        return name if name.endswith(".service") else f"{name}.service"
+
+    for key, prop in (("after", "After"), ("part_of", "PartOf")):
+        if data.get(key):
+            dependency = service_name(data[key])
+            if dependency != service_name(data["unit"]):
+                argv.append(f"--property={prop}={dependency}")
     argv.append(f"--description=multiseat: {data['unit']}")
     for key, value in (data.get("env") or {}).items():
         argv.append(f"--setenv={key}={value}")

@@ -617,7 +617,6 @@ def build_plan(
                     "env": dict(seat_plan.env),
                     "restart": "always",
                     "restart_flag": True,
-                    "part_of": seat_plan.unit,
                 },
             ))
             for index, app in enumerate(seat_plan.apps, start=1):

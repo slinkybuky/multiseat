@@ -73,10 +73,17 @@ class CommandTests(unittest.TestCase):
         self.assertIn("--uid=guest", argv)
         self.assertIn("--property=PAMName=login", argv)
         self.assertIn("--property=Restart=always", argv)
-        self.assertIn("--property=PartOf=multiseat-seat1", argv)
+        self.assertFalse(any(part.startswith("--property=PartOf=") for part in argv))
         self.assertIn("--setenv=XDG_SEAT=seat1", argv)
         self.assertEqual(argv[-3:], ["weston", "--seat=seat1", "--drm-device=card0"])
         self.assertEqual(argv[-4], "--")
+
+    def test_child_unit_dependencies_use_service_suffix(self) -> None:
+        action = start_action("multiseat-seat1-app1")
+        action.data.update(part_of="multiseat-seat1", after="multiseat-seat1.service")
+        argv = action_commands(action, make_host())[0]
+        self.assertIn("--property=PartOf=multiseat-seat1.service", argv)
+        self.assertIn("--property=After=multiseat-seat1.service", argv)
 
     def test_root_seat_does_not_use_uid(self) -> None:
         action = start_action()
