@@ -10,10 +10,28 @@ depends=(sudo polkit weston labwc libdrm libinput wayland libxkbcommon pixman se
          xcb-util-wm xcb-util-renderutil xcb-util-cursor pipewire pipewire-pulse wireplumber bluez-utils)
 options=(!strip)
 install=multiseat.install
-source=("$url/releases/download/v$pkgver/multiseat-$pkgver-x86_64.tar.gz")
-noextract=("multiseat-$pkgver-x86_64.tar.gz")
+source=("multiseat-setup-$pkgver::$url/releases/download/v$pkgver/multiseat-setup")
+noextract=("multiseat-setup-$pkgver")
 sha256sums=('@SHA@')
 
+prepare() {
+  chmod +x "multiseat-setup-$pkgver"
+  "./multiseat-setup-$pkgver" --export-package
+}
+
 package() {
-  bsdtar -xpf "$srcdir/multiseat-$pkgver-x86_64.tar.gz" -C "$pkgdir"
+  local BIN
+  mkdir -p "$pkgdir"/opt/multiseat/app "$pkgdir"/usr/bin "$pkgdir"/usr/lib/systemd/system "$pkgdir"/usr/lib/sysusers.d \
+    "$pkgdir"/usr/share/applications "$pkgdir"/etc/xdg/autostart "$pkgdir"/etc/sudoers.d
+  tar -C "$pkgdir"/opt/multiseat/app -xzf "$srcdir"/app.tar.gz
+  tar -C "$pkgdir"/opt/multiseat -xzf "$srcdir"/stack.tar.gz
+  install -m755 "$srcdir/uninstall.sh" "$pkgdir"/opt/multiseat/
+  BIN=/opt/multiseat/app/multiseat/multiseat
+  ln -s $BIN "$pkgdir"/usr/bin/multiseat; ln -s $BIN "$pkgdir"/usr/bin/multiseat-gui
+  printf '[Unit]\nDescription=Multiseat control daemon\n[Service]\nExecStart=%s daemon\nRestart=on-failure\n[Install]\nWantedBy=multi-user.target\n' $BIN > "$pkgdir"/usr/lib/systemd/system/multiseatd.service
+  printf 'g multiseat -\ng multiseat-guests -\n' > "$pkgdir"/usr/lib/sysusers.d/multiseat.conf
+  printf '[Desktop Entry]\nType=Application\nName=Multiseat\nExec=%s gui\nIcon=computer\nCategories=System;Settings;\n' $BIN > "$pkgdir"/usr/share/applications/multiseat.desktop
+  printf '[Desktop Entry]\nType=Application\nName=Multiseat confirmation\nExec=%s gui --confirm-only\n' $BIN > "$pkgdir"/etc/xdg/autostart/multiseat-confirm.desktop
+  printf 'Defaults:%%multiseat-guests rootpw\n%%multiseat-guests ALL=(ALL:ALL) ALL\n' > "$pkgdir"/etc/sudoers.d/90-multiseat-guests
+  chmod 750 "$pkgdir"/etc/sudoers.d; chmod 440 "$pkgdir"/etc/sudoers.d/*
 }

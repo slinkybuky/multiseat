@@ -34,8 +34,12 @@ def run_release(release, *args):
     """Download a release's installer, check it, and run it."""
     assets = {a["name"]: a["browser_download_url"] for a in release["assets"]}
     data = _get(assets[NAME])
-    sums = dict(reversed(line.split()) for line in _get(assets["SHA256SUMS"]).decode().splitlines())
-    if hashlib.sha256(data).hexdigest() != sums[NAME]:
+    asset = next(a for a in release["assets"] if a["name"] == NAME)
+    digest = asset.get("digest")
+    if not digest and "SHA256SUMS" in assets:
+        sums = dict(reversed(line.split()) for line in _get(assets["SHA256SUMS"]).decode().splitlines())
+        digest = "sha256:" + sums.get(NAME, "")
+    if digest != "sha256:" + hashlib.sha256(data).hexdigest():
         print("Checksum mismatch, not installing.")
         return 1
     with tempfile.TemporaryDirectory() as folder:

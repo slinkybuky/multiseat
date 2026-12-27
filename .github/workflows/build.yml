@@ -3,10 +3,10 @@ on:
   workflow_call:
     inputs:
       version: {type: string, required: true}
-      release: {type: boolean, default: false}
 
 jobs:
   build:
+    timeout-minutes: 90
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
@@ -17,11 +17,24 @@ jobs:
             hwdata libdisplay-info libliftoff mesa libxml2 cairo pango glib2 librsvg libpng \
             xorg-xwayland xcb-util-wm xcb-util-renderutil xcb-util-cursor libegl fontconfig dbus
       - uses: actions/checkout@v4
+        with:
+          fetch-tags: true
+          fetch-depth: 0
+          persist-credentials: false
       - name: Set version and repository
         env:
           V: ${{ inputs.version }}
         run: |
-          [[ $V =~ ^[0-9]+\.[0-9]+\.[0-9a-z.]+$ ]] || { echo "bad version $V"; exit 1; }
+          set -euo pipefail
+          if [[ -z $V ]]; then
+            last=$(git -c safe.directory="$PWD" tag -l | grep -Ex 'v[0-9]+[.][0-9]+[.][0-9]+' | sort -V | tail -1 || true)
+            last=${last:-v0.0.0}
+            V="${last%.*}.$((10#${last##*.} + 1))"
+          fi
+          V=${V#v}
+          [[ $V =~ ^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ ]] || exit 1
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+          echo "Building v$V from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           sed -i "s/^__version__ = .*/__version__ = \"$V\"/" multiseat/__init__.py
           echo "REPO = \"$GITHUB_REPOSITORY\"" > multiseat/_repo.py
         shell: bash
@@ -31,12 +44,8 @@ jobs:
           useradd -m tester && cp -r . /tmp/t && chown -R tester /tmp/t
           cd /tmp/t && runuser -u tester -- env HOME=/home/tester USER=tester QT_QPA_PLATFORM=offscreen timeout 600 python -m unittest discover -s tests -t .
       - name: Fetch pinned sources
-        env:
-          RELEASE: ${{ inputs.release }}
         run: |
-          if [[ $RELEASE == true && ! -f packaging/sources.lock ]]; then
-            echo "Commit packaging/sources.lock (from a test build) before releasing"; exit 1
-          fi
+          test -s packaging/sources.lock
           bash packaging/fetch-sources.sh
         shell: bash
       - name: Build patched compositor and lease manager
@@ -47,9 +56,18 @@ jobs:
       - name: Compile installer and package
         run: |
           ./build.sh
-          bash packaging/pack.sh "${{ inputs.version }}" "$GITHUB_REPOSITORY"
+          test "$(dist/multiseat-setup --version)" = "$VERSION"
+          bash packaging/pack.sh "$VERSION" "$GITHUB_REPOSITORY"
+          printf '%s\n' "$VERSION" > dist/VERSION
           cp packaging/sources.lock dist/
       - uses: actions/upload-artifact@v4
         with:
           name: multiseat
-          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            dist/multiseat-setup
+            dist/VERSION
+            dist/PKGBUILD
+            dist/multiseat.install
+            dist/sources.lock

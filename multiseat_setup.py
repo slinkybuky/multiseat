@@ -10,6 +10,11 @@ from multiseat.update import offer
 def main():
     args = sys.argv[1:]
     payload = os.path.join(getattr(sys, "_MEIPASS", ""), "payload")
+    if args == ["--export-package"]:
+        import shutil
+        for name in ("app.tar.gz", "stack.tar.gz", "uninstall.sh"):
+            shutil.copyfile(os.path.join(payload, name), name)
+        return 0
     graphical = os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")
     if "--cli" in args:
         args.remove("--cli")
@@ -19,7 +24,7 @@ def main():
         if original:
             os.environ["LD_LIBRARY_PATH"] = original
         from multiseat.setup_gui import run
-        return run(os.path.join(payload, "install.sh"))
+        return run(os.path.join(payload, "install.sh"), check_updates="--this-version" not in args)
     if "--version" in args:
         print(__version__)
         return 0

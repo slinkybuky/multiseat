@@ -4,9 +4,20 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Optional version (e.g. 0.6.0). Defaults to the next patch.
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
     uses: ./.github/workflows/build.yml
     with:
-      version: 0.0.${{ github.run_number }}.dev
+      version: ${{ inputs.version || '' }}

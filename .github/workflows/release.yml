@@ -5,46 +5,77 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to release, such as 0.5.0
-        required: true
+        description: Optional expected version. Set custom versions in test build before releasing.
+        type: string
 
 permissions:
+  actions: read
   contents: write
 
+concurrency:
+  group: multiseat-release
+  cancel-in-progress: false
+
 jobs:
-  version:
-    runs-on: ubuntu-latest
-    outputs:
-      v: ${{ steps.v.outputs.v }}
-    steps:
-      - id: v
-        env:
-          INPUT: ${{ inputs.version }}
-        run: |
-          V=${INPUT:-$GITHUB_REF_NAME}
-          echo "v=${V#v}" >> "$GITHUB_OUTPUT"
-  build:
-    needs: version
-    uses: ./.github/workflows/build.yml
-    with:
-      version: ${{ needs.version.outputs.v }}
-      release: true
   publish:
-    needs: [version, build]
     runs-on: ubuntu-latest
     container: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 20
     env:
-      V: ${{ needs.version.outputs.v }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      MAIN: ${{ github.event.repository.default_branch }}
     steps:
-      - run: pacman -Syu --noconfirm --needed git github-cli openssh
-      - uses: actions/download-artifact@v4
-        with:
-          name: multiseat
-          path: dist
-      - name: Publish GitHub release
+      - run: pacman -Syu --noconfirm --needed git github-cli openssh jq
+      - name: Locate successful default-branch build
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "v$V" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
+          EXPECTED: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          args=(-f branch="$MAIN" -f status=success -f per_page=100)
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            args+=(-f head_sha="$GITHUB_SHA")
+            EXPECTED=$GITHUB_REF_NAME
+          elif [[ $GITHUB_REF_NAME != "$MAIN" ]]; then
+            echo "::error::Run release from $MAIN"
+            exit 1
+          fi
+          run=$(gh api --method GET "repos/$GH_REPO/actions/workflows/test.yml/runs" "${args[@]}" |
+            jq -er --arg repo "$GH_REPO" 'first(.workflow_runs[] |
+              select(.head_repository.full_name == $repo and (.event == "push" or .event == "workflow_dispatch")) |
+              [.id,.head_sha] | @tsv)')
+          read -r id sha <<< "$run"
+          gh run download "$id" -n multiseat -D dist
+          version=$(cat dist/VERSION)
+          [[ $version =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          if [[ -n $EXPECTED && ${EXPECTED#v} != "$version" ]]; then
+            echo "::error::Build $id contains v$version. Run test build with the desired version first."
+            exit 1
+          fi
+          test -s dist/multiseat-setup
+          test -s dist/sources.lock
+          echo "V=$version" >> "$GITHUB_ENV"
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+          echo "Selected [build $id](https://github.com/$GH_REPO/actions/runs/$id) at $sha for v$version" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish the tested installer
+        run: |
+          set -euo pipefail
+          tag="v$V"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::$tag already exists. Existing releases are never replaced."
+            exit 1
+          fi
+          found=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" | jq -r --arg ref "refs/tags/$tag" '.[] | select(.ref == $ref) | .ref')
+          if [[ -n $found ]]; then
+            found=$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)
+            [[ $found == "$SHA" ]] || { echo "::error::Tag points at another commit"; exit 1; }
+          fi
+          digest=$(sha256sum dist/multiseat-setup | cut -d' ' -f1)
+          notes=$(printf 'Download **multiseat-setup** and run:\n\n```sh\nchmod +x multiseat-setup\n./multiseat-setup\n```\n\nSHA-256: `%s`' "$digest")
+          gh release create "$tag" dist/multiseat-setup --target "$SHA" --generate-notes --notes "$notes"
       - name: Publish to the AUR
         env:
           AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
@@ -58,9 +89,10 @@ jobs:
           git clone ssh://aur@aur.archlinux.org/multiseat-bin.git /tmp/aur
           cp dist/PKGBUILD dist/multiseat.install /tmp/aur/
           cd /tmp/aur
-          useradd -m builder && chmod 755 /tmp/aur && chmod 644 PKGBUILD
+          useradd -m builder && chmod 755 /tmp/aur && chmod 644 PKGBUILD multiseat.install
           runuser -u builder -- makepkg --printsrcinfo > .SRCINFO
           git config user.name "${{ github.actor }}"
           git config user.email "${{ github.actor }}@users.noreply.github.com"
           git add PKGBUILD multiseat.install .SRCINFO
-          git commit -m "Update to $V" && git push origin HEAD:master
+          git diff --cached --quiet || git commit -m "Update to $V"
+          git push origin HEAD:master

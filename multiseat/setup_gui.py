@@ -98,19 +98,20 @@ class Installer(QWidget):
             event.accept()
 
 
-def run(script):
+def run(script, *, check_updates=True):
     app = QApplication.instance() or QApplication([])
-    try:
-        release = latest()
-        tag = release["tag_name"]
-        if newer(tag, __version__) and QMessageBox.question(
-            None, "Newer version available",
-            f"This installer is {__version__}. Install {tag} instead?",
-            defaultButton=QMessageBox.StandardButton.No,
-        ) == QMessageBox.StandardButton.Yes:
-            return run_release(release, "--this-version")
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-        pass  # offline: install this version
+    if check_updates:
+        try:
+            release = latest()
+            tag = release["tag_name"]
+            if newer(tag, __version__) and QMessageBox.question(
+                None, "Newer version available",
+                f"This installer is {__version__}. Install {tag} instead?",
+                defaultButton=QMessageBox.StandardButton.No,
+            ) == QMessageBox.StandardButton.Yes:
+                return run_release(release, "--this-version")
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            pass  # offline: install this version
     window = Installer(script)
     window.show()
     return app.exec()

@@ -341,3 +341,20 @@ Injecting 5v (from old smartphone power supply with A to A usb cable) does not i
 - Mtek KM5239  combo U$ 13.00, working at 5 meters with obstacles (k=AA m=AAA+AAA).
 - Satellite AK-726G combo U$ 11.00, working at 5 meters with obstacles, the mouse have a bug that lags after resume from idle and the keyborad eat characters (k=AA m=AA).
 Those kits are recognize as "SHARKOON Technologies GmbH [Mediatrak Edge Mini keyboard]", because of this, sometimes they mispair with the dongle, maybe using only one would be recommended.
+
+### Publishing an installer
+
+Push to the default branch and wait for **test build** to finish. It chooses
+the next patch after the highest stable version tag. For a minor or major
+release, run **test build** manually on that branch with the desired version.
+
+Run **release** on the default branch to publish the latest successful build
+from that branch, even if a newer commit is building or failed. The optional
+version checks the selected build. A pushed version tag requires a successful
+build of that same commit and version. Expired or pre-migration artifacts
+require a fresh test build. Existing releases are never overwritten.
+
+For an older version, open Releases, select its tag, download multiseat-setup
+and run `chmod +x multiseat-setup` then `./multiseat-setup --cli --this-version`.
+Installers predating single-file releases require a separate checksums file
+for self-update. Download the new installer manually for that first upgrade.
