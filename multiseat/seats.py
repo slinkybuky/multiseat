@@ -7,7 +7,7 @@ from .discovery import usb_parent
 
 RULES = Path("/run/udev/rules.d/72-zz-multiseat.rules")
 STATE = Path("/run/multiseat/devices.json")
-SUBSYSTEMS = ("input", "sound", "video4linux", "hidraw")
+SUBSYSTEMS = ("input", "sound", "video4linux", "hidraw", "drm")
 
 
 def _q(value):
@@ -36,7 +36,14 @@ def assignments(layout):
     active = {s.id for s in layout.enabled_seats()}
     found = {}
     for d in layout.devices:
-        if d.category == "monitor" or d.seat_id == "seat0" or d.seat_id not in active:
+        if d.seat_id == "seat0" or d.seat_id not in active:
+            continue
+        if d.category == "monitor":
+            # a seat with its own GPU needs the card itself; leased seats do not
+            sysfs = d.attrs.get("sysfs", "")
+            if d.connected and layout.seat(d.seat_id).display_mode != "lease" and "/drm/" in sysfs:
+                gpu = sysfs.split("/drm/")[0]
+                found[f'DEVPATH=="{_q(gpu[4:])}/drm/*"'] = (d.seat_id, gpu)
             continue
         match = match_for(d)
         if match:

@@ -1216,6 +1216,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--layout", help="layout file to open")
     parser.add_argument("--no-hotplug", action="store_true", help="do not watch for hardware changes")
     parser.add_argument("--confirm-only", action="store_true")
+    parser.add_argument("--advanced", action="store_true", help="the detailed editor")
     args, qt_args = parser.parse_known_args(argv)
 
     app = QApplication([sys.argv[0], *qt_args])
@@ -1232,9 +1233,14 @@ def main(argv: list[str] | None = None) -> int:
             safety.KeepDialog().exec()
         return 0
 
-    window = MainWindow(layout_path=args.layout, hotplug=not args.no_hotplug)
-    safety.attach(window)
-    gpus.attach(window)
+    if args.advanced:
+        window = MainWindow(layout_path=args.layout, hotplug=not args.no_hotplug)
+        safety.attach(window)
+        gpus.attach(window)
+    else:
+        from .simple import SimpleWindow
+
+        window = SimpleWindow(layout_path=args.layout, hotplug=not args.no_hotplug)
     window.show()
     return app.exec()
 

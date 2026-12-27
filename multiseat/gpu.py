@@ -7,6 +7,10 @@ def monitors(layout, seat_id):
 
 def seat_card(layout, cards, seat_id):
     """A seat's GPU is whatever its monitors are plugged into."""
+    if seat_id == "seat0":  # the desktop stays on the boot card if it has a screen there
+        boot = [c.node for c in cards if c.boot_vga]
+        if any(d.attrs.get("card") in boot for d in monitors(layout, seat_id)):
+            return boot[0]
     for device in monitors(layout, seat_id):
         if device.attrs.get("card"):
             return device.attrs["card"]
