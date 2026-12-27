@@ -9,6 +9,17 @@ from multiseat.update import offer
 
 def main():
     args = sys.argv[1:]
+    payload = os.path.join(getattr(sys, "_MEIPASS", ""), "payload")
+    graphical = os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")
+    if "--cli" in args:
+        args.remove("--cli")
+    elif graphical and os.geteuid() != 0 and "--version" not in args:
+        original = os.environ.pop("LD_LIBRARY_PATH_ORIG", None)
+        os.environ.pop("LD_LIBRARY_PATH", None)  # system tools must use system libraries
+        if original:
+            os.environ["LD_LIBRARY_PATH"] = original
+        from multiseat.setup_gui import run
+        return run(os.path.join(payload, "install.sh"))
     if "--version" in args:
         print(__version__)
         return 0
@@ -19,13 +30,12 @@ def main():
         if result is not None:
             return result
     if os.geteuid() != 0:
-        os.execvp("sudo", ["sudo", sys.executable, "--this-version", *args])
+        os.execvp("sudo", ["sudo", sys.executable, "--cli", "--this-version", *args])
     env = dict(os.environ)
     original = env.pop("LD_LIBRARY_PATH_ORIG", None)
     env.pop("LD_LIBRARY_PATH", None)
     if original:
         env["LD_LIBRARY_PATH"] = original
-    payload = os.path.join(sys._MEIPASS, "payload")
     return subprocess.call(["bash", os.path.join(payload, "install.sh"), *args], env=env)
 
 

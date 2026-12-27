@@ -4,7 +4,8 @@ set -euo pipefail
 SRC=$(cd "$(dirname "$0")" && pwd); OPT=/opt/multiseat; STACK=$OPT/stack
 die() { echo "ERROR: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run with sudo"
-USER_=${SUDO_USER:-}; [[ -n $USER_ && $USER_ != root ]] || die "run via sudo from your normal account"
+USER_=${SUDO_USER:-}; [[ -n $USER_ || -z ${PKEXEC_UID:-} ]] || USER_=$(id -nu "$PKEXEC_UID")
+[[ -n $USER_ && $USER_ != root ]] || die "run via sudo from your normal account"
 command -v pacman >/dev/null || die "only Arch-based systems are supported"
 [[ -f $SRC/multiseat.patch ]] || die "multiseat.patch is missing"
 exec > >(tee -a /var/log/multiseat-install.log) 2>&1
@@ -12,12 +13,14 @@ exec > >(tee -a /var/log/multiseat-install.log) 2>&1
 snapshot() {
   local d="before multiseat $(date +%F_%H%M%S)"
   if command -v snapper >/dev/null && snapper -c root create -d "$d"; then echo "snapper snapshot: $d"
-  elif command -v timeshift >/dev/null && timeshift --create --comments "$d"; then echo "timeshift snapshot: $d"
+  elif command -v timeshift >/dev/null && timeshift --create --scripted --comments "$d"; then echo "timeshift snapshot: $d"
   elif [[ $(findmnt -no FSTYPE /) == btrfs ]] && btrfs subvolume snapshot -r / "/.multiseat-snapshot-$(date +%s)"; then
     echo "btrfs snapshot of / created (other subvolumes are not included)"
   else die "no snapshot could be made. Set up snapper or timeshift, or pass --no-snapshot"; fi
 }
+echo "::step 1 Taking a system snapshot"
 [[ ${1:-} == --no-snapshot ]] || snapshot
+echo "::step 2 Installing packages"
 
 # remember what existed, so uninstall.sh removes only what was added here
 REC=/var/lib/multiseat/install; mkdir -p $REC
@@ -30,6 +33,7 @@ pacman -S --needed --noconfirm base-devel git meson ninja cmake pkgconf python p
   || die "package install failed; update the system (pacman -Syu) and run again"
 pacman -Qq | sort | comm -13 "$before" - >> $REC/packages; sort -u -o $REC/packages $REC/packages; rm -f "$before"
 
+echo "::step 3 Setting up the compositor (compiling it can take several minutes)"
 # The patched stack lives in a private prefix; releases ship it prebuilt
 OK=
 mkdir -p $OPT; rm -rf $STACK.old; [[ -d $STACK ]] && mv $STACK $STACK.old
@@ -52,11 +56,13 @@ if ! matches; then
 fi
 OK=1; rm -rf $STACK.old
 
+echo "::step 4 Configuring accounts"
 # throwaway accounts may run sudo, but only with the ROOT password
 groupadd -rf multiseat-guests; groupadd -rf multiseat
 printf 'Defaults:%%multiseat-guests rootpw\n%%multiseat-guests ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/.ms
 visudo -cf /etc/sudoers.d/.ms && chmod 440 /etc/sudoers.d/.ms && mv /etc/sudoers.d/.ms /etc/sudoers.d/90-multiseat-guests
 
+echo "::step 5 Installing the manager and its service"
 bash "$SRC/install-daemon.sh" "$USER_"
 cp "$SRC/multiseat.patch" "$SRC/uninstall.sh" $OPT/
 cat > /etc/xdg/autostart/multiseat-confirm.desktop <<UNIT
