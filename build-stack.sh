@@ -23,7 +23,7 @@ ninja -C drm-lease-manager/build install
 mkdir -p labwc/subprojects && rm -rf labwc/subprojects/wlroots && mv wlroots labwc/subprojects/wlroots
 git -C labwc/subprojects/wlroots apply --check "$SRC/multiseat.patch" || die "the lease patch does not fit these wlroots sources"
 git -C labwc/subprojects/wlroots apply "$SRC/multiseat.patch"
-meson setup labwc/build labwc --prefix=$STACK --libdir=lib --force-fallback-for=wlroots-0.20
+meson setup labwc/build labwc --prefix=$STACK --libdir=lib --force-fallback-for=wlroots-0.20 -Dwerror=false -Dwlroots:werror=false
 ninja -C labwc/build install
 ldd $STACK/bin/labwc | grep -q libdlmclient || ldd $STACK/lib/libwlroots* | grep -q libdlmclient \
   || die "labwc was built without lease support"
