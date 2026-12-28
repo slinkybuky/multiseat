@@ -377,3 +377,24 @@ the previous layout. A rollback cannot recover closed apps or unsaved data.
 seat it uses sudo to run Bash as the active service account with its runtime
 directory and wayland-0 display. This requires permission to run sudo as that
 user. Use the terminal from the main desktop to manage guest seats.
+
+### Automatic updates
+
+The standalone graphical installer offers automatic stable updates by default.
+The system timer checks 10–15 minutes after boot and roughly every six hours.
+If a release is newer, it checks the installer URL and SHA-256 digest supplied
+by GitHub and runs the installer as root with snapshots enabled. This trusts
+the repository's release publishers. The digest is not a separate signature.
+Active seats, pending changes and package transactions defer the update until
+a later check. Reopen an already running manager to load the new version.
+
+Use `systemctl list-timers multiseat-update.timer` for the schedule and
+`journalctl -u multiseat-update.service` for results. To run the check now,
+use `sudo systemctl start multiseat-update.service`. Disable the timer before
+downgrading with an older installer using
+`sudo systemctl disable --now multiseat-update.timer`. To resume, use
+`sudo systemctl enable --now multiseat-update.timer`.
+
+The standalone CLI installer accepts `--auto-updates` and `--no-auto-updates`.
+An explicit `--cli --this-version` defaults to disabling updates. AUR installs
+continue to use the system package manager.

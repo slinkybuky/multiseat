@@ -36,6 +36,9 @@ def main():
         print("\n".join(result.log + result.errors))
         return 0 if result.ok else 1
     if cmd == "update":
+        if args == ["--automatic"]:
+            from multiseat.update import automatic
+            return automatic()
         from multiseat.update import main as update
         return update()
     if cmd == "uninstall":

@@ -21,6 +21,10 @@ exec >>$LOG 2>&1; echo "== uninstall $(date)"
 purge=${2:-}
 replaced=; [[ -e /run/multiseat/takeover ]] && replaced=1
 
+systemctl disable --now multiseat-update.timer 2>/dev/null || true
+exec 9>/run/multiseat-update.lock
+flock 9
+rm -f /etc/systemd/system/multiseat-update.{timer,service}
 echo "stopping seats"
 systemctl stop multiseatd-revert.timer multiseatd 2>/dev/null
 systemctl disable --now multiseatd multiseat 2>/dev/null

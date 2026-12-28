@@ -6,8 +6,15 @@ getent group multiseat >/dev/null || groupadd -r multiseat
 for u in "$@"; do usermod -aG multiseat "$u"; done
 mkdir -p /opt/multiseat
 if [ -f app.tar.gz ]; then  # compiled build
-  rm -rf /opt/multiseat/app && mkdir /opt/multiseat/app
-  tar -C /opt/multiseat/app -xzf app.tar.gz --no-same-owner
+  stage=$(mktemp -d /opt/multiseat/app.XXXXXXXX)
+  trap 'rm -rf "$stage"' EXIT
+  tar -C "$stage" -xzf app.tar.gz --no-same-owner
+  test -x "$stage/multiseat/multiseat"
+  PYINSTALLER_RESET_ENVIRONMENT=1 "$stage/multiseat/multiseat" --version >/dev/null
+  chmod 755 "$stage"
+  rm -rf /opt/multiseat/app.old
+  if [ -d /opt/multiseat/app ]; then mv /opt/multiseat/app /opt/multiseat/app.old; fi
+  mv "$stage" /opt/multiseat/app
   BIN=/opt/multiseat/app/multiseat/multiseat
   ln -sf $BIN /usr/local/bin/multiseat
   ln -sf $BIN /usr/local/bin/multiseat-gui
@@ -38,5 +45,13 @@ WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
 systemctl enable multiseatd
-systemctl restart multiseatd
+if ! systemctl restart multiseatd; then
+  if [ -d /opt/multiseat/app.old ]; then
+    rm -rf /opt/multiseat/app
+    mv /opt/multiseat/app.old /opt/multiseat/app
+    systemctl restart multiseatd
+  fi
+  exit 1
+fi
+rm -rf /opt/multiseat/app.old
 echo "Log out and in again, then open Multiseat from the app menu (or run: $GUI)"

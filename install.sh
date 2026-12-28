@@ -5,7 +5,21 @@ SRC=$(cd "$(dirname "$0")" && pwd); OPT=/opt/multiseat; STACK=$OPT/stack
 die() { echo "ERROR: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run with sudo"
 USER_=${SUDO_USER:-}; [[ -n $USER_ || -z ${PKEXEC_UID:-} ]] || USER_=$(id -nu "$PKEXEC_UID")
-[[ -n $USER_ && $USER_ != root ]] || die "run via sudo from your normal account"
+AUTO=0; UPDATES=keep; SNAPSHOT=1
+for arg in "$@"; do
+  case "$arg" in
+    --automatic) AUTO=1 ;;
+    --auto-updates) UPDATES=yes ;;
+    --no-auto-updates) UPDATES=no ;;
+    --no-snapshot) SNAPSHOT=0 ;;
+    *) die "unknown option $arg" ;;
+  esac
+done
+if (( AUTO )); then
+  [[ -f /var/lib/multiseat/install/standalone ]] || die "not a standalone installation"
+else
+  [[ -n $USER_ && $USER_ != root ]] || die "run via sudo from your normal account"
+fi
 command -v pacman >/dev/null || die "only Arch-based systems are supported"
 [[ -f $SRC/multiseat.patch ]] || die "multiseat.patch is missing"
 exec > >(tee -a /var/log/multiseat-install.log) 2>&1
@@ -19,7 +33,7 @@ snapshot() {
   else die "no snapshot could be made. Set up snapper or timeshift, or pass --no-snapshot"; fi
 }
 echo "::step 1 Taking a system snapshot"
-[[ ${1:-} == --no-snapshot ]] || snapshot
+(( SNAPSHOT == 0 )) || snapshot
 echo "::step 2 Installing packages"
 
 # remember what existed, so uninstall.sh removes only what was added here
@@ -63,7 +77,11 @@ printf 'Defaults:%%multiseat-guests rootpw\n%%multiseat-guests ALL=(ALL:ALL) ALL
 visudo -cf /etc/sudoers.d/.ms && chmod 440 /etc/sudoers.d/.ms && mv /etc/sudoers.d/.ms /etc/sudoers.d/90-multiseat-guests
 
 echo "::step 5 Installing the manager and its service"
-bash "$SRC/install-daemon.sh" "$USER_"
+if (( AUTO )); then
+  bash "$SRC/install-daemon.sh"
+else
+  bash "$SRC/install-daemon.sh" "$USER_"
+fi
 cp "$SRC/multiseat.patch" "$SRC/uninstall.sh" $OPT/
 cat > /etc/xdg/autostart/multiseat-confirm.desktop <<UNIT
 [Desktop Entry]
@@ -72,4 +90,32 @@ Name=Multiseat confirmation
 Exec=$([[ -f $SRC/app.tar.gz ]] && echo "$OPT/app/multiseat/multiseat gui" || echo "python3 $OPT/multiseat_gui.py") --confirm-only
 UNIT
 passwd -S root | grep -q ' P ' || echo "NOTE: root has no password, so guest sudo will always fail. Set one with: sudo passwd root"
+if [[ -f $SRC/app.tar.gz ]]; then
+  touch "$REC/standalone"
+  cat > /etc/systemd/system/multiseat-update.service <<'UNIT'
+[Unit]
+Description=Install stable Multiseat updates while seats are idle
+After=network-online.target
+ConditionPathExists=/var/lib/multiseat/install/standalone
+[Service]
+Type=oneshot
+ExecStart=/opt/multiseat/app/multiseat/multiseat update --automatic
+TimeoutStartSec=infinity
+UNIT
+  cat > /etc/systemd/system/multiseat-update.timer <<'UNIT'
+[Unit]
+Description=Check for Multiseat updates
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+RandomizedDelaySec=5min
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload
+  case "$UPDATES" in
+    yes) systemctl enable --now multiseat-update.timer ;;
+    no) systemctl disable --now multiseat-update.timer ;;
+  esac
+fi
 echo "Installed."

@@ -48,6 +48,10 @@ def run_release(release, *args):
             out.write(data)
         os.chmod(path, 0o755)
         env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        if "--automatic" in args and busy():
+            print("Update deferred: system became busy during download.")
+            return 0
         return subprocess.call([path, *args], env=env)
 
 
@@ -75,3 +79,58 @@ def main():
         print(f"Already up to date ({__version__}).")
         return 0
     return run_release(release, "--this-version")
+
+
+def busy():
+    """Fail closed if systemd cannot confirm the machine is idle."""
+    from pathlib import Path
+    if any(Path(path).exists() for path in (
+        "/run/multiseat/pending.json", "/run/multiseat/takeover", "/var/lib/pacman/db.lck"
+    )):
+        return True
+    units = subprocess.run(
+        ["systemctl", "list-units", "--no-legend", "--plain", "--no-pager",
+         "--state=active,activating,deactivating,reloading",
+         "multiseat-seat*.service", "multiseat-dlm*.service", "multiseatd-revert.service"],
+        check=True, capture_output=True, text=True, timeout=10)
+    return bool(units.stdout.strip())
+
+
+def automatic():
+    """Only the standalone installer's root timer invokes this path."""
+    import fcntl
+    import re
+    if os.geteuid() != 0:
+        print("Automatic updates run through multiseat-update.timer.")
+        return 1
+    # Never overwrite a package-managed installation.
+    owner = subprocess.run(["pacman", "-Qo", "/opt/multiseat/uninstall.sh"],
+                           capture_output=True, timeout=15)
+    if owner.returncode != 1:
+        print("Skipping update: package ownership is managed or unknown.")
+        return 0
+    if busy():
+        print("Update deferred: seats or package manager busy.")
+        return 0
+    release = latest()
+    tag = release["tag_name"]
+    if release.get("draft") or release.get("prerelease") or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        return 0
+    if not newer(tag, __version__):
+        print(f"Already up to date ({__version__}).")
+        return 0
+    url = f"https://github.com/{REPO}/releases/download/{tag}/{NAME}"
+    assets = [a for a in release["assets"] if a["name"] == NAME]
+    if len(assets) != 1 or assets[0]["browser_download_url"] != url or not assets[0].get("digest"):
+        print("Release lacks a verified installer asset.")
+        return 1
+    with open("/run/multiseat-update.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Update deferred: another operation is running.")
+            return 0
+        if busy():
+            return 0
+        print(f"Updating {__version__} to {tag}", flush=True)
+        return run_release(release, "--cli", "--this-version", "--automatic")

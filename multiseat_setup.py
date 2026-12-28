@@ -34,6 +34,8 @@ def main():
         result = offer(args)
         if result is not None:
             return result
+    if "--automatic" not in args and not {"--auto-updates", "--no-auto-updates"}.intersection(args):
+        args.append("--no-auto-updates" if "--this-version" in sys.argv else "--auto-updates")
     if os.geteuid() != 0:
         os.execvp("sudo", ["sudo", sys.executable, "--cli", "--this-version", *args])
     env = dict(os.environ)

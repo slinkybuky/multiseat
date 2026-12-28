@@ -1,5 +1,6 @@
 """Root service so the manager works from any seat. Members of group `multiseat`
 (root-equivalent!) may control it over a unix socket."""
+import fcntl
 import grp
 import json
 import os
@@ -205,7 +206,13 @@ def serve():
                     if not allowed(struct.unpack("3i", creds)[1]):
                         raise PermissionError("not in group multiseat")
                     request = json.loads(conn.makefile().readline())
-                    reply = handle(request["verb"], request.get("payload") or {})
+                    with open("/run/multiseat-update.lock", "a") as lock:
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            reply = agent._result(False, errors=["Update in progress. Try again shortly."])
+                        else:
+                            reply = handle(request["verb"], request.get("payload") or {})
                 except Exception as error:
                     reply = agent._result(False, errors=[str(error)])
                 try:
