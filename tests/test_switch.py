@@ -100,6 +100,36 @@ class Switching(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not running"):
                 terminal_command("seat1")
 
+    def test_failed_shared_gpu_takeover_restores_display_manager(self):
+        self.new.seat("seat0").managed = True
+        self.payload["layout"] = self.new.to_dict()
+
+        def execute(verb, payload):
+            if verb == "apply":
+                return {"ok": False, "errors": ["Lease manager exited"]}
+            return {"ok": True}
+
+        self.execute.side_effect = execute
+        result = daemon.handle("takeover", self.payload)
+        self.assertFalse(result["ok"])
+        self.assertFalse(daemon.PENDING.exists())
+        self.assertFalse(daemon.MARKER.exists())
+        self.run.assert_any_call(["systemctl", "restart", daemon.DM], check=False)
+
+    def test_leased_display_must_stay_running(self):
+        seat = SimpleNamespace(managed=True, mode="lease", unit="multiseat-seat1",
+                               seat_id="seat1", name="Guest", card="card1", connectors=[])
+        plan = SimpleNamespace(seats={"seat1": seat})
+        with patch.object(agent, "_running", return_value=False):
+            self.assertIn("multiseat-dlm-card1 stopped", agent._check_displays(plan, {seat.unit})[0])
+        with patch.object(agent, "_running", return_value=True), \
+             patch.object(agent.subprocess, "check_output", return_value="123"), \
+             patch.object(agent, "_has_card", return_value=True), \
+             patch.object(agent.time, "monotonic", side_effect=[0, 1, 2, 4]), \
+             patch.object(agent.time, "sleep") as sleep:
+            self.assertEqual(agent._check_displays(plan, {seat.unit}), [])
+            sleep.assert_called_once()
+
     def test_display_must_open_card(self):
         seat = SimpleNamespace(managed=True, mode="per_card", unit="multiseat-seat1",
                                seat_id="seat1", name="Guest", card="card0", connectors=[])

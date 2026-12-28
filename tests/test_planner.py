@@ -228,8 +228,13 @@ class PlanTests(unittest.TestCase):
         self.assertIn('name = "seat1-card1"', configs[0].data["content"])
         self.assertIn('connectors = ["HDMI-A-1"]', configs[0].data["content"])
 
-        waits = [action for action in plan.actions if action.kind == "wait_path"]
-        self.assertEqual(waits[0].data["path"], "/var/run/drm-lease-manager/seat1-card1")
+        grants = [action for action in plan.actions if action.kind == "grant_lease"]
+        self.assertEqual(grants[0].data["path"], "/var/run/drm-lease-manager/card1/seat1-card1")
+        self.assertEqual(grants[0].data["user"], seat.account)
+        manager = next(a for a in plan.actions if a.data.get("lease_sockets"))
+        self.assertEqual(manager.data["lease_sockets"], [grants[0].data["path"]])
+        self.assertEqual(manager.data["env"]["DLM_RUNTIME_PATH"], seat.env["DLM_RUNTIME_PATH"])
+        self.assertEqual(manager.data["restart"], "no")
 
     def test_lease_mode_without_manager_is_an_error(self) -> None:
         plan = build_plan(make_layout(1, mode="lease"), make_host(), user_exists=lambda name: True)
@@ -323,7 +328,7 @@ class SingleCardTests(unittest.TestCase):
         self.assertIn('name = "seat1-card1"', configs[0].data["content"])
         self.assertIn('name = "seat2-card1"', configs[0].data["content"])
         self.assertEqual(
-            len([action for action in plan.actions if action.kind == "wait_path"]), 2,
+            len([action for action in plan.actions if action.kind == "grant_lease"]), 2,
         )
 
     def test_leases_and_per_card_seats_can_be_mixed(self) -> None:

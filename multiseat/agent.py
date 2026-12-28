@@ -22,7 +22,7 @@ from .desktops import DESKTOPS, desktop_key
 from .backend import AppliedState, Executor, render_commands
 from .host import PACKAGES, PACKAGE_MANAGER_KEYS, detect
 from .model import Layout, LayoutError, system_layout_path
-from .planner import build_plan, filter_plan, state_from_plan, teardown_plan
+from .planner import DLM_UNIT_PREFIX, build_plan, filter_plan, state_from_plan, teardown_plan
 from .protocol import encode_result
 
 UNIT_PATH = Path("/etc/systemd/system/multiseat.service")
@@ -110,10 +110,14 @@ def _check_displays(plan, started, since=None):
         return []
     since = time.time() if since is None else since
     stable = {}
+    managers = {f"{DLM_UNIT_PREFIX}-{s.card}" for s in targets if s.mode == "lease"}
     full_desktop = any(getattr(s, "compositor", "") in DESKTOPS for s in targets)
     deadline = time.monotonic() + (22 if full_desktop else 8)
     while True:
         errors = []
+        for unit in managers:
+            if not _running(unit):
+                return [f"{unit} stopped while starting displays. See journalctl -b -u {unit}"]
         for seat in targets:
             flag = "-t" if seat.mode == "per_card" and seat.seat_id != "seat0" else "-u"
             hint = f"See journalctl -b {flag} {seat.unit}"
@@ -121,12 +125,12 @@ def _check_displays(plan, started, since=None):
                 stable.pop(seat.unit, None)
                 errors.append(f"{seat.name} is not running. {hint}")
                 continue
-            if seat.mode != "per_card":
-                continue
-            owner = drm_owner(seat.card)
-            if owner != seat.seat_id:
-                errors.append(f"{seat.card} belongs to {owner}, expected {seat.seat_id}.")
-                continue
+            # Leased displays share the manager's card, not its logind seat.
+            if seat.mode == "per_card":
+                owner = drm_owner(seat.card)
+                if owner != seat.seat_id:
+                    errors.append(f"{seat.card} belongs to {owner}, expected {seat.seat_id}.")
+                    continue
             node = f"/dev/dri/{seat.card}"
             if getattr(seat, "compositor", "") in DESKTOPS:
                 pid = _desktop_pid(seat.account, seat.compositor, node)

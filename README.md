@@ -99,7 +99,10 @@ for the leased seats, or make the desktop itself a leased/multiseat seat.
    point at connectors on the same card.
 4. Leave `seat0` unmanaged only if its desktop runs on a **different** card.
 5. Preview, then Apply. `journalctl -u multiseat-dlm-cardN` shows lease setup;
-   each seat waits for `/var/run/drm-lease-manager/<seat>-<card>`.
+   systemd creates `/run/drm-lease-manager/<card>/` for the manager. Multiseat
+   waits for all lease sockets on that card to listen and grants each seat
+   access to its own socket. A failed manager aborts the switch so the daemon
+   can restore the previous layout immediately.
 
 `auto` mode picks `per_card` when there are enough GPUs for the enabled seats,
 and falls back to `lease` only when leasing is actually ready. Per-seat overrides

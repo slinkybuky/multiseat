@@ -490,6 +490,7 @@ def build_plan(
         }
         if seat_mode == "lease":
             env["DRM_LEASE"] = f"{seat.id}-{card or 'card0'}"
+            env["DLM_RUNTIME_PATH"] = str(host.lease_dir / card)
         elif compositor in DESKTOPS:
             desktop = DESKTOPS[compositor][1]
             env.update(XDG_CURRENT_DESKTOP=desktop, XDG_SESSION_DESKTOP=desktop,
@@ -555,6 +556,7 @@ def build_plan(
             data={"path": config_path, "content": "\n".join(blocks), "mode": 0o644},
         ))
         unit = f"{DLM_UNIT_PREFIX}-{card_node}"
+        runtime = host.lease_dir / card_node
         plan.actions.append(Action(
             key=f"unit:{unit}",
             kind="start_unit",
@@ -565,8 +567,10 @@ def build_plan(
                 "argv": [host.lease_manager or "drm-lease-manager",
                          "--config", config_path, f"/dev/dri/{card_node}"],
                 "user": "root",
-                "env": {},
-                "restart": "always",
+                "env": {"DLM_RUNTIME_PATH": str(runtime)},
+                "lease_sockets": [str(runtime / name) for name in sorted(leases)],
+                # A restarted manager cannot recover the old DRM leases.
+                "restart": "no",
                 "restart_flag": True,
             },
         ))
@@ -625,14 +629,13 @@ def build_plan(
             ))
 
         if seat_plan.mode == "lease":
-            lease_path = str(host.lease_dir / seat_plan.lease)
+            lease_path = str(host.lease_dir / seat_plan.card / seat_plan.lease)
             plan.actions.append(Action(
-                key=f"wait:{seat_id}:{lease_path}",
-                kind="wait_path",
+                key=f"grant:{seat_id}:{lease_path}",
+                kind="grant_lease",
                 scope=seat_id,
-                summary=f"Wait for lease {seat_plan.lease}",
-                data={"path": lease_path, "timeout": 15.0},
-                privileged=False,
+                summary=f"Grant {seat_plan.account} access to {seat_plan.lease}",
+                data={"path": lease_path, "user": seat_plan.account},
             ))
 
         if seat_plan.argv and seat_plan.compositor != "none":
@@ -716,7 +719,7 @@ def filter_plan(plan: Plan, state: dict[str, Any] | None) -> Plan:
 
     actions: list[Action] = []
     for action in plan.actions:
-        if action.kind in ("start_unit", "reset_home", "ensure_user", "wait_path"):
+        if action.kind in ("start_unit", "reset_home", "ensure_user", "wait_path", "grant_lease"):
             if action.scope in plan.seats and not changed.get(action.scope):
                 continue
         if action.kind == "start_unit" and changed.get(action.scope):

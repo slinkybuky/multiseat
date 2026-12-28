@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -232,6 +233,53 @@ class ExecutorTests(unittest.TestCase):
         payload = json.loads(state_path.read_text())
         self.assertEqual(payload["mode"], "per_card")
         self.assertEqual(payload["units"], [])
+
+    def test_lease_manager_must_listen_on_all_sockets(self):
+        executor = Executor(make_host(), runner=self.runner())
+        paths = [str(self.root / name) for name in ("seat0-card1", "seat1-card1")]
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as first, \
+             socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as second:
+            first.bind(paths[0])
+            first.listen()
+            second.bind(paths[1])
+            with self.assertRaisesRegex(RuntimeError, "seat1-card1"):
+                executor._wait_leases("manager", paths, timeout=0)
+            second.listen()
+            executor._wait_leases("manager", paths, timeout=0)
+        # Closing a Unix socket leaves a file that cannot serve a lease.
+        with self.assertRaisesRegex(RuntimeError, "seat0-card1"):
+            executor._wait_leases("manager", paths, timeout=0)
+
+    def test_dead_lease_manager_aborts_before_seat_starts(self):
+        manager = Action("manager", "start_unit", "host", "start manager", {
+            "unit": "multiseat-dlm-card1", "argv": ["drm-lease-manager"],
+            "env": {"DLM_RUNTIME_PATH": "/var/run/drm-lease-manager/card1"},
+            "lease_sockets": [str(self.root / "seat0-card1")], "restart": "no",
+        }, privileged=False)
+        seat = Action("seat", "start_unit", "seat0", "start seat",
+                      {"unit": "seat0", "argv": ["labwc"]}, privileged=False)
+
+        def run(argv):
+            return self.runner(int("is-active" in argv))(argv)
+
+        executor = Executor(make_host(), runner=run, sleep=lambda _: self.fail("unexpected delay"))
+        result = executor.apply(Plan(mode="lease", actions=[manager, seat]), persist=False)
+        self.assertFalse(result.ok)
+        self.assertIn("exited during startup", result.errors[0])
+        starts = [cmd for cmd in self.calls if cmd[0] == "systemd-run"]
+        self.assertEqual(len(starts), 1)
+        self.assertIn("--property=RuntimeDirectory=drm-lease-manager/card1", starts[0])
+        self.assertIn("--property=UMask=0077", starts[0])
+
+    def test_lease_grant_is_limited_to_seat_account(self):
+        path = str(self.root / "seat1-card1")
+        grant = Action("grant", "grant_lease", "seat1", "grant lease",
+                       {"user": "guest", "path": path}, privileged=False)
+        executor = Executor(make_host(), runner=self.runner())
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as server:
+            server.bind(path)
+            self.assertTrue(executor._run_action(grant))
+        self.assertEqual(self.calls, [["setfacl", "--set", "u::rw-,u:guest:rw-,g::---,o::---", path]])
 
     def test_wait_path_times_out(self) -> None:
         action = Action("w", "wait_path", "seat1", "wait",

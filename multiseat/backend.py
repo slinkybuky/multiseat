@@ -58,6 +58,15 @@ def _systemd_run(data: dict[str, Any]) -> list[str]:
         argv.append(f"--uid={user}")
         if not data.get("seat_app"):
             argv.append("--property=PAMName=login")
+    if data.get("lease_sockets"):
+        # systemd owns the directory lifetime. Separate cards must not remove
+        # each other's sockets when one of the managers stops.
+        runtime = Path(data["env"]["DLM_RUNTIME_PATH"])
+        for base in ("/run", "/var/run"):
+            if runtime.is_relative_to(base):
+                argv.append(f"--property=RuntimeDirectory={runtime.relative_to(base)}")
+                break
+        argv.extend(["--property=Type=exec", "--property=UMask=0077"])
     restart = data.get("restart")
     if restart:
         argv.append(f"--property=Restart={restart}")
@@ -113,6 +122,10 @@ def action_commands(action: Action, host: Host) -> list[list[str]]:
             ["find", home, "-mindepth", "1", "-maxdepth", "1", "-exec", "rm", "-rf", "{}", "+"],
             ["chown", "-R", f"{data['user']}:", home],
         ]
+    if kind == "grant_lease":
+        # Connecting to a Unix socket requires write access. Replace any stale
+        # ACL from the previous account when the manager is kept running.
+        return [["setfacl", "--set", f"u::rw-,u:{data['user']}:rw-,g::---,o::---", data["path"]]]
     if kind == "start_unit":
         return [_systemd_run(data)]
     if kind == "stop_unit":
@@ -270,6 +283,11 @@ class Executor:
                 self.result.fail(f"{action.summary}: {error}")
                 if action.kind in ("wait_path", "ensure_user", "reset_home", "write_file"):
                     blocked_scopes.add(action.scope)
+            # The daemon rolls back a failed apply. Don't spend a separate
+            # timeout on each seat when a shared prerequisite has failed.
+            if not self.result.ok and (action.data.get("lease_sockets") or action.kind == "grant_lease"
+                                       or (action.kind == "write_file" and action.scope == "host")):
+                break
         if persist and self.result.ok and not self.dry_run:
             state = AppliedState.from_dict(state_from_plan(plan))
             self._save_state(state)
@@ -360,6 +378,10 @@ class Executor:
                 if not self._run(argv):
                     raise RuntimeError("Could not prepare a clean guest home")
             return
+        if kind == "grant_lease":
+            if not self.dry_run and not Path(data["path"]).is_socket():
+                raise RuntimeError(f"Missing DRM lease socket: {data['path']}")
+            return self._run(action_commands(action, self.host)[0])
         if kind == "wait_path":
             return self._wait_path(Path(str(data["path"])), float(data.get("timeout", 15.0)))
         if kind == "start_unit":
@@ -431,6 +453,29 @@ class Executor:
         argv = action_commands(action, self.host)[0]
         if not self._run(argv):
             self.result.add(f"hint: journalctl -u {unit} -b")
+        elif action.data.get("lease_sockets") and not self.dry_run:
+            self._wait_leases(unit, action.data["lease_sockets"])
+
+    def _wait_leases(self, unit: str, paths: list[str], timeout: float = 5) -> None:
+        """Wait once per card, without connecting and consuming a client's lease."""
+        deadline = time.monotonic() + timeout
+        while True:
+            if self.runner(["systemctl", "is-active", "--quiet", unit]).returncode:
+                raise RuntimeError(f"{unit} exited during startup. See journalctl -b -u {unit}")
+            # A stale socket file, or a socket between bind() and listen(),
+            # isn't ready. Linux exposes listening SOCK_SEQPACKET sockets here.
+            listening = set()
+            for line in Path("/proc/net/unix").read_text(errors="replace").splitlines()[1:]:
+                fields = line.split(maxsplit=7)
+                if len(fields) == 8 and fields[4] == "0005" and int(fields[3], 16) & 0x10000:
+                    listening.add(fields[7])
+            missing = [p for p in paths if p not in listening or not Path(p).is_socket()]
+            if not missing:
+                self.result.add(f"{unit} is listening on {', '.join(paths)}")
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"{unit} did not open {', '.join(missing)}. See journalctl -b -u {unit}")
+            self.sleep(0.1)
 
     def _stop_stray_units(self, prefix: str) -> None:
         try:
