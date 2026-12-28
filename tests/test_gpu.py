@@ -25,12 +25,12 @@ class GpuTests(unittest.TestCase):
         self.assertFalse(value.seat("seat0").managed)
         self.assertEqual(value.seat("seat1").display_mode, "per_card")
 
-    def test_shared_gpu_leases_both_seats(self):
+    def test_shared_gpu_keeps_main_session(self):
         value = layout(True)
         self.assertEqual(gpu.give_gpu(value, "seat1", "card0"), "")
         gpu.configure(value, CARDS)
-        self.assertTrue(value.seat("seat0").managed)
-        self.assertEqual([s.display_mode for s in value.seats], ["lease", "lease"])
+        self.assertFalse(value.seat("seat0").managed)
+        self.assertEqual([s.display_mode for s in value.seats], ["per_card", "shared"])
 
     def test_choice_survives_saving(self):
         self.assertIs(Layout.from_dict(layout(True).to_dict()).share_gpu, True)

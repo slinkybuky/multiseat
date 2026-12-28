@@ -8,6 +8,8 @@ TAR=$SRC/sources.tar.gz; [[ -f $TAR ]] || TAR=$SRC/build/sources.tar.gz
 WORK=$(mktemp -d /var/tmp/multiseat.XXXXXX); trap 'rm -rf "$WORK"' EXIT
 export PKG_CONFIG_PATH=$STACK/lib/pkgconfig LDFLAGS="-Wl,-rpath,$STACK/lib" CPATH=$STACK/include LIBRARY_PATH=$STACK/lib
 mkdir -p $STACK
+mkdir -p "$STACK/bin"
+bash "$SRC/shared/build.sh" "$STACK/bin/multiseat-display"
 tar -C "$WORK" -xzf "$TAR"
 cd "$WORK"
 make -C tomlc99 install prefix=$STACK

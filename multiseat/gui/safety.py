@@ -47,7 +47,10 @@ def report(layout):
 
 def restart_warning(plan):
     units = sorted({a.data["unit"] for a in plan.actions if a.kind in ("start_unit", "stop_unit")
-                    and str(a.data.get("unit", "")).startswith("multiseat-seat")})
+                    and str(a.data.get("unit", "")).startswith("multiseat-seat")
+                    and not a.data["unit"].endswith("-display")
+                    and not (a.kind == "start_unit" and a.scope in plan.seats
+                             and plan.seats[a.scope].mode == "shared")})
     if not units:
         return ""
     return ("These seat displays will start, restart or stop, and open apps there will close:\n\n"

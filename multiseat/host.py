@@ -241,7 +241,7 @@ class Host:
         if self.lease_manager:
             issues.append(Issue("info", f"drm-lease-manager: {self.lease_manager}."))
         else:
-            issues.append(Issue("warning", f"drm-lease-manager not found. Single-GPU seats need it. {DRM_LEASE_BUILD_HINT}"))
+            issues.append(Issue("warning", f"drm-lease-manager not found. Dedicated DRM leases need it. {DRM_LEASE_BUILD_HINT}"))
 
         if self.lease_manager and not self.lease_compositors():
             issues.append(Issue(
@@ -256,7 +256,7 @@ class Host:
             issues.append(Issue("info", f"Audio: {self.audio_server}."))
 
         free_cards = len(self.cards)
-        if seats > free_cards and not self.lease_ready():
+        if seats > free_cards and not self.lease_ready() and not self.tools.get("multiseat-display"):
             issues.append(Issue(
                 "warning",
                 f"{seats} seats need {seats} GPUs, but only {free_cards} card(s) are available and "
@@ -372,7 +372,7 @@ def detect(
 
     tools: dict[str, str | None] = {}
     for name in (*BASIC, "loginctl", "systemctl", "udevadm",
-                 "pactl", "wpctl", "drm-lease-manager", "pkexec", "sudo"):
+                 "pactl", "wpctl", "multiseat-display", "drm-lease-manager", "pkexec", "sudo"):
         tools[name] = which(name)
 
     for name, (argv, _, _) in DESKTOPS.items():

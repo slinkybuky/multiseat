@@ -22,22 +22,28 @@ def seat_card(layout, cards, seat_id):
 
 
 def sharing(layout, cards):
-    return len(cards) == 1 if layout.share_gpu is None else layout.share_gpu
+    return sum(bool(c.connected) for c in cards) == 1 if layout.share_gpu is None else layout.share_gpu
 
 
 def configure(layout, cards):
-    """Lease only the GPUs that host several seats; leave the rest one seat per GPU."""
-    if not cards or (layout.share_gpu is None and len(cards) > 1):
+    """Keep the main desktop in control of its GPU, even with guest displays."""
+    if not cards or (layout.share_gpu is None and not sharing(layout, cards)):
         return  # untouched until the user chooses
     seats = layout.enabled_seats()
     where = {s.id: seat_card(layout, cards, s.id) for s in seats}
     used = list(where.values())
+    main_cards = {d.attrs.get("card") for d in monitors(layout, "seat0")}
+    share = sharing(layout, cards)
     for seat in seats:
         card = where[seat.id]
-        shared = sharing(layout, cards) and bool(card) and used.count(card) > 1
-        seat.display_mode = "lease" if shared else "per_card"
-        if seat.id == "seat0":
-            seat.managed = shared  # the normal desktop survives unless its GPU is shared
+        shared = share and bool(card) and used.count(card) > 1
+        if seat.is_main():
+            seat.managed = False
+            seat.display_mode = "per_card"
+        elif share and (not main_cards or card in main_cards):
+            seat.display_mode = "shared"
+        else:
+            seat.display_mode = "lease" if shared else "per_card"
     layout.mode = "per_card"
 
 

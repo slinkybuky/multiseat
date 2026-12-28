@@ -56,7 +56,7 @@ cleanup() {
 }
 trap cleanup EXIT
 matches() {  # does the stack run against this system's libraries?
-  for f in $STACK/bin/labwc $STACK/bin/drm-lease-manager; do
+  for f in $STACK/bin/multiseat-display $STACK/bin/labwc $STACK/bin/drm-lease-manager; do
     [[ -x $f ]] && ! ldd $f | grep -q "not found" || return 1
   done
 }

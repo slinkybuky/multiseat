@@ -188,8 +188,8 @@ class SeatCard(QFrame):
 
         display_label = QLabel("Display")
         display_label.setToolTip(
-            "Per-seat override. Use DRM lease to put several seats on one GPU "
-            "(needs drm-lease-manager and a lease-capable compositor)."
+            "Use Shared Wayland display for guests on the main GPU. "
+            "Reserve DRM leases for a separate GPU."
         )
         grid.addWidget(display_label, 3, 0)
         self.display_mode = QComboBox()

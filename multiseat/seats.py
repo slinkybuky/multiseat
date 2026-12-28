@@ -62,7 +62,7 @@ def assignments(layout):
         if d.category == "monitor":
             # a seat with its own GPU needs the card itself; leased seats do not
             sysfs = d.attrs.get("sysfs", "")
-            if d.connected and layout.seat(d.seat_id).display_mode != "lease" and "/drm/" in sysfs:
+            if d.connected and layout.seat(d.seat_id).display_mode not in ("lease", "shared") and "/drm/" in sysfs:
                 gpu = sysfs.split("/drm/")[0]
                 found[f'DEVPATH=="{_q(gpu[4:])}/drm/*"'] = (d.seat_id, gpu)
             continue

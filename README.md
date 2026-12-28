@@ -48,9 +48,31 @@ never runs as root.
 
 Each seat has a **display policy**. The window's *Default mode* applies to every
 seat whose *Display* setting is *Same as default*; a seat can override it with
-*One GPU per seat* or *DRM lease*. This means a layout can be **mixed**: seats
+*One GPU per seat*, *Shared Wayland display* or *DRM lease*. This means a layout can be **mixed**: seats
 1 and 2 share one card through leases while seat 3 uses a dedicated GPU. The
 planner shows `mixed modes` in the preview when that happens.
+
+### Sharing the main GPU (`shared`)
+
+Keep both monitors enabled as separate outputs in the main Wayland session.
+Enable **Share the GPU without restarting the main desktop**. Leave one monitor
+and input devices on the main seat. Assign one additional monitor and its
+own keyboard and mouse to each guest. Apply from the monitor you will keep.
+The helper checks the output names and Wayland protocols before moving input.
+It waits for the first frame callback before reporting startup success.
+
+The main desktop must support layer-shell and viewporter. It keeps control of
+all shared monitors. Each guest runs Labwc with a software-rendered headless
+output (typically 1280×720) scaled to its monitor. A terminal opens if no
+startup apps are configured. Moving the guest between outputs keeps its apps
+running. The main pointer and windows can still move onto the guest monitor,
+and locking or ending the main session affects guest visibility. This mode
+copies frames through CPU memory and can limit game performance. The helper
+needs the main user logged in when applying the layout.
+
+To test monitor switching without touching physical outputs, run
+`python tests/shared_smoke.py` as a normal user with the build dependencies,
+Labwc and weston-simple-shm installed.
 
 ### One GPU per seat (`per_card`, the default)
 
@@ -88,7 +110,7 @@ This needs:
 **Important:** drm-lease-manager must be the *only* DRM master on a leased card.
 A running desktop (`seat0`) or a per-card seat cannot share that card; the
 planner reports an error instead of producing a broken setup. Use a spare GPU
-for the leased seats, or make the desktop itself a leased/multiseat seat.
+for leased seats. Use shared Wayland displays on the desktop GPU.
 
 #### Single card, several seats — recipe
 
@@ -359,9 +381,8 @@ for self-update. Download the new installer manually for that first upgrade.
 
 The editor starts with one main desktop unless it loads a stored layout.
 Use **Add seat** and drag the display and input devices to the new seat.
-With a dedicated GPU, move all of its outputs together. For independent
-outputs on a shared card, enable DRM leases. Sharing the desktop GPU can
-close the desktop session. Save your work first.
+With a dedicated GPU, move all of its outputs together. For two monitors on the
+desktop GPU, use **Share the GPU without restarting the main desktop**.
 
 **Apply changes** sends the layout to multiseatd. Under **Settings → Hot-switching**,
 enable automatic application after a device move. **Include display devices**
@@ -397,8 +418,8 @@ On a dedicated GPU, **Follow main desktop** asks logind which desktop is
 active on seat0. It recognizes KDE Plasma, GNOME, Hyprland, niri, labwc,
 Sway, Weston and Cage. The last recognized choice is saved for startup
 before the main login. If a matching launcher is unavailable, the seat card
-shows the fallback. A shared GPU needs a lease-capable compositor, which
-rules out Plasma in lease mode. An explicitly selected desktop stays pinned.
+shows the fallback. Shared Wayland guests use Labwc. Dedicated DRM leases
+require a lease-capable compositor.
 
 Extra seats automatically sign in through PAM using separate temporary
 accounts such as `multiseat-seat1`. Older layouts are migrated on load.

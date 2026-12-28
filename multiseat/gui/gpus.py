@@ -10,7 +10,7 @@ def attach(window):
     body = QWidget()
     form = QFormLayout(body)
     share = QCheckBox("Multiple seats on one GPU")
-    share.setToolTip("Seats on the same GPU are leased from it. Sharing your own GPU replaces your desktop.")
+    share.setToolTip("Guests sharing the main GPU appear on their assigned monitors inside the running Wayland desktop.")
     note = QLabel()
     note.setWordWrap(True)
     form.addRow(share)

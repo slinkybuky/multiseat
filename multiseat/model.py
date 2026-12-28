@@ -22,7 +22,7 @@ ACCOUNT_MODES = ("existing_account", "persistent_guest", "temporary_guest")
 COMPOSITORS = ("auto", *DESKTOPS, *BASIC)
 SHELLS = ("desktop", "kiosk")
 MODES = ("auto", "per_card", "lease")
-DISPLAY_MODES = ("inherit", "per_card", "lease")
+DISPLAY_MODES = ("inherit", "per_card", "lease", "shared")
 
 SEAT_ID_RE = re.compile(r"^seat[0-9]+$")
 UNIX_NAME_RE = re.compile(r"^[a-z_][a-z0-9_.-]{0,31}$")
@@ -41,6 +41,7 @@ MODE_LABELS = {
 
 DISPLAY_MODE_LABELS = {
     "inherit": "Same as default",
+    "shared": "Shared Wayland display",
     "per_card": "One GPU per seat",
     "lease": "DRM lease (shared GPU)",
 }
@@ -373,6 +374,22 @@ class Layout:
         mode = str(data.get("mode", "auto"))
         if mode not in MODES:
             mode = "auto"
+        # Older GPU-sharing layouts took over seat0. Never repeat that
+        # takeover when opening or restoring a saved layout.
+        main = next((s for s in seats if s.is_main()), None)
+        def leased(seat):
+            return seat.display_mode == "lease" or (seat.display_mode == "inherit" and mode == "lease")
+
+        if main and main.managed and leased(main):
+            main.managed = False
+            main.display_mode = "per_card"
+            main_cards = {d.attrs.get("card") for d in devices
+                          if d.seat_id == "seat0" and d.category == "monitor"}
+            for seat in seats:
+                if leased(seat) and any(
+                        d.seat_id == seat.id and d.category == "monitor" and d.attrs.get("card") in main_cards
+                        for d in devices):
+                    seat.display_mode = "shared"
         return cls(
             seats=seats,
             devices=sorted(devices, key=device_sort_key),

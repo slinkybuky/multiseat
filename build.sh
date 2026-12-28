@@ -10,7 +10,7 @@ $PI --noconfirm --clean --log-level WARN --name multiseat --distpath build/app -
     --specpath build --paths . --collect-submodules multiseat multiseat_main.py
 tar -C build/app -czf build/app.tar.gz multiseat
 R=$PWD
-set --
+set -- --add-data "$R/shared:payload/shared"
 [ -f build/sources.tar.gz ] || bash packaging/fetch-sources.sh
 extra=
 [ -f build/stack.tar.gz ] && extra=build/stack.tar.gz

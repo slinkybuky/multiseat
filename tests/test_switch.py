@@ -51,6 +51,18 @@ class Switching(unittest.TestCase):
         self.execute.assert_called_with("save-layout", {"layout": self.old.to_dict()})
         self.assertFalse(daemon.PENDING.exists())
 
+    def test_shared_failure_leaves_login_manager_running(self):
+        self.new.seat("seat1").display_mode = "shared"
+        self.execute.side_effect = [{"ok": True}, {"ok": False, "errors": ["no frame"]},
+                                    {"ok": True}, {"ok": True}]
+        result = daemon.handle("apply", {"layout": self.new.to_dict()})
+        self.assertFalse(result["ok"])
+        self.assertFalse(daemon.MARKER.exists())
+        self.assertFalse(daemon.PENDING.exists())
+        for call in self.run.call_args_list:
+            if call.args[0][0] == "systemctl":
+                self.assertNotIn(daemon.DM, call.args[0])
+
     def test_failed_timer_blocks_apply(self):
         self.run.side_effect = OSError("no timer")
         with self.assertRaises(OSError):

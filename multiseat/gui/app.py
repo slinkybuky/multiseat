@@ -475,7 +475,7 @@ class MainWindow(QMainWindow):
             self.mode_select.addItem(MODE_LABELS[value], value)
         self.mode_select.setToolTip(
             "Default for seats using 'Same as default'. Automatic picks one GPU per "
-            "seat when possible and falls back to DRM leases when a single GPU is shared."
+            "seat when possible. Choose Shared Wayland display to keep the main desktop running."
         )
         self.mode_select.currentIndexChanged.connect(self._on_mode_changed)
         mode_label = QLabel("Default mode")
@@ -1183,7 +1183,7 @@ class MainWindow(QMainWindow):
             "About Multiseat",
             f"<b>Multiseat {__version__}</b><br>"
             "Run several independent Wayland desktops on one Linux machine.<br><br>"
-            "One GPU per seat works with stock weston; DRM lease mode shares a single GPU.<br>"
+            "Shared Wayland display keeps your desktop running. DRM leases require a free GPU.<br>"
             "All system changes go through a small privileged helper.",
         )
 

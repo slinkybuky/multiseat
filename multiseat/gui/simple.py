@@ -300,7 +300,7 @@ class SimpleWindow(MainWindow):
         self._bundles = {}
         panel = QGroupBox("Seat layout")
         controls = QVBoxLayout(panel)
-        share = QCheckBox("Allow multiple seats on the same GPU (DRM leases)")
+        share = QCheckBox("Share the GPU without restarting the main desktop")
         share.setChecked(gpu.sharing(self.layout, self.host.cards))
         share.toggled.connect(self._set_sharing)
         controls.addWidget(share)
@@ -309,7 +309,7 @@ class SimpleWindow(MainWindow):
             label = ("Restore all GPUs to Plasma at next login" if plasma.enabled() else
                      f"Use only {main.node} ({main.driver}) for Plasma at next login…")
             controls.addWidget(self._button(label, self._plasma_gpu))
-        share.setToolTip("Sharing the main GPU replaces your desktop session. Save work first.")
+        share.setToolTip("Shared guests use one enabled Wayland monitor each. The main desktop keeps control of the GPU.")
         seat_row = QHBoxLayout()
         for seat in self.layout.seats:
             target = SeatDrop(seat)
@@ -331,13 +331,16 @@ class SimpleWindow(MainWindow):
                     elif self.host.desktop and desktop_key(self.host.desktop) != planned.compositor:
                         auto = "Fallback"
                     auto += f" · {resolved}"
+                if planned.mode == "shared":
+                    auto = "Shared display · Labwc"
+                    choices.setEnabled(False)
                 choices.addItem(auto, "auto")
                 for key in self.host.compositors:
                     if planned.mode != "lease" or self.host.lease_capable.get(key):
                         choices.addItem(COMPOSITOR_LABELS[key], key)
                 if choices.findData(seat.compositor) < 0:
                     choices.addItem(f"{seat.compositor} (unavailable)", seat.compositor)
-                choices.setCurrentIndex(choices.findData(seat.compositor))
+                choices.setCurrentIndex(0 if planned.mode == "shared" else choices.findData(seat.compositor))
                 choices.setAccessibleName(f"Desktop for {seat.name}")
                 choices.activated.connect(
                     lambda index, s=seat, box=choices: self._set_desktop(s, box.itemData(index)))
@@ -508,6 +511,12 @@ class SimpleWindow(MainWindow):
         if self.plan.errors:
             QMessageBox.information(self, "Not ready yet", "\n".join(self._problems()))
             return
+        for action in self.plan.actions:
+            if action.data.get("shared_display") and self.screen().name() == action.data["argv"][-1]:
+                QMessageBox.information(self, "Keep the confirmation visible",
+                                        f"Move Multiseat to {action.data['argv'][-2]} before applying "
+                                        "so you can confirm the new layout.")
+                return
         warning = safety.restart_warning(self._filtered_plan())
         if warning and not self._confirm("Displays will restart", warning):
             return

@@ -24,9 +24,12 @@ DM = "display-manager.service"
 MARKER = Path("/run/multiseat/takeover")
 PENDING = Path("/run/multiseat/pending.json")
 REVERT = ("systemctl stop 'multiseat-seat*' 'multiseat-dlm*'; "
-          "rm -f /run/udev/rules.d/72-zz-multiseat.rules /run/multiseat/devices.json /run/multiseat/takeover /var/lib/multiseat/applied.json; "
-          "udevadm control --reload-rules; udevadm trigger; "
-          f"systemctl restart {DM}")
+          "drm=; if grep -qs '/drm/' /run/udev/rules.d/72-zz-multiseat.rules; then drm=yes; fi; "
+          "rm -f /run/udev/rules.d/72-zz-multiseat.rules /run/multiseat/devices.json /var/lib/multiseat/applied.json; "
+          "udevadm control --reload-rules; "
+          "udevadm trigger -s input -s hidraw -s sound -s video4linux; "
+          f'if test -n "$drm" || test -e {MARKER}; then udevadm trigger -s drm; fi; '
+          f"if test -e {MARKER}; then rm -f {MARKER}; systemctl restart {DM}; fi")
 
 
 def takeover(payload):

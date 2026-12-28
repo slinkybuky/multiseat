@@ -66,6 +66,10 @@ def _systemd_run(data: dict[str, Any]) -> list[str]:
                 if not tty.startswith("tty") or not number.isdigit() or not 1 <= int(number) <= 63:
                     raise RuntimeError("Cannot identify the active virtual terminal for seat0")
                 argv.extend([f"--property=TTYPath=/dev/{tty}", f"--setenv=XDG_VTNR={number}"])
+    if data.get("shared_display"):
+        # Do not report success until the host compositor presents a frame.
+        argv.extend(["--property=Type=notify", "--property=TimeoutStartSec=12s",
+                     "--property=TimeoutStopSec=2s", "--property=NoNewPrivileges=yes"])
     if data.get("lease_sockets"):
         # systemd owns the directory lifetime. Separate cards must not remove
         # each other's sockets when one of the managers stops.
@@ -293,7 +297,8 @@ class Executor:
                     blocked_scopes.add(action.scope)
             # The daemon rolls back a failed apply. Don't spend a separate
             # timeout on each seat when a shared prerequisite has failed.
-            if not self.result.ok and (action.data.get("lease_sockets") or action.kind == "grant_lease"
+            if not self.result.ok and (action.data.get("lease_sockets") or action.data.get("shared_display")
+                                       or action.kind == "grant_lease"
                                        or (action.kind == "write_file" and action.scope == "host")):
                 break
         if persist and self.result.ok and not self.dry_run:
@@ -461,6 +466,10 @@ class Executor:
         argv = action_commands(action, self.host)[0]
         if not self._run(argv):
             self.result.add(f"hint: journalctl -u {unit} -b")
+            if action.data.get("shared_display"):
+                raise RuntimeError(f"Could not show the guest on {action.data['argv'][-1]}. "
+                                   "Check that the output is enabled on the main Wayland desktop "
+                                   f"and supports layer-shell. See journalctl -b -u {unit}.")
         elif action.data.get("lease_sockets") and not self.dry_run:
             self._wait_leases(unit, action.data["lease_sockets"])
 

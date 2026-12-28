@@ -382,7 +382,7 @@ class GuiTests(unittest.TestCase):
             self.app.processEvents()
             self.assertIn(key, [d.id for d in window.layout.devices_for("seat1")])
         self.assertEqual(window.layout.devices[0].seat_id, "seat0")
-        self.assertEqual([s.display_mode for s in window.layout.seats], ["lease", "lease"])
+        self.assertEqual([s.display_mode for s in window.layout.seats], ["per_card", "shared"])
 
     def test_window_reflects_the_layout(self) -> None:
         self.assertEqual(len(self.window._cards), 2)
