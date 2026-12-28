@@ -44,7 +44,8 @@ def restore(layout):
     layout.mode = "auto"
     data = {"layout": layout.to_dict()}
     result = agent.execute("teardown", data)
-    agent.execute("save-layout", data)
+    if not PENDING.exists():
+        agent.execute("save-layout", data)
     MARKER.unlink(missing_ok=True)
     subprocess.run(["systemctl", "restart", DM], check=False)
     return result
@@ -54,6 +55,8 @@ def _do(verb, payload):
     """Apply a layout, choosing between normal, takeover and back-to-desktop."""
     layout = Layout.from_dict(payload["layout"])
     extra = any(seat.id != "seat0" for seat in layout.enabled_seats())
+    if verb == "teardown" and not MARKER.exists():
+        return agent.execute("teardown", payload)
     if verb == "teardown" or (MARKER.exists() and not extra):
         return restore(layout)
     if MARKER.exists() and not layout.seat("seat0").managed:
@@ -65,39 +68,34 @@ def _do(verb, payload):
         result = takeover(payload)
     else:
         result = agent.execute("apply", payload)
-    if result["ok"]:
-        agent.execute("save-layout", payload)  # every seat sees the same layout
+    if result["ok"] and not PENDING.exists():
+        agent.execute("save-layout", payload)
     return result
 
 
 def _previous(new):
     try:
-        return Layout.load(system_layout_path())
+        current = Layout.load(system_layout_path())
+        if MARKER.exists() or agent.AppliedState.load().seats:
+            return current
+        return Layout.new(current.seat("seat0").account_name)
     except LayoutError:
         seat0 = Layout.from_dict(new).seat("seat0")
         layout = Layout.new(seat0.account_name)
         return layout
 
 
-def _risky(check, old, new):
-    """Would this restart a seat, or move a keyboard/mouse away from someone?"""
-    units = any(a["kind"] in ("start_unit", "stop_unit")
-                and str(a["data"].get("unit", "")).startswith("multiseat-seat")
-                for a in check["plan"]["actions"])
-    before = {d.id: d.seat_id for d in old.devices}
-    moved = any(d.category == "input" and before.get(d.id, "seat0") != d.seat_id
-                for d in Layout.from_dict(new).devices)
-    return units or moved
-
-
-def _arm(previous, seconds):
+def _arm(previous, seconds, proposed):
     PENDING.parent.mkdir(parents=True, exist_ok=True)
-    PENDING.write_text(json.dumps({"deadline": time.time() + seconds, "previous": previous.to_dict()}))
-    PENDING.chmod(0o644)
-    _disarm()
+    temp = PENDING.with_suffix(".tmp")
+    temp.write_text(json.dumps({"deadline": time.time() + seconds,
+                                "previous": previous.to_dict(), "proposed": proposed}))
+    temp.chmod(0o644)
+    temp.replace(PENDING)
     root = Path(__file__).resolve().parent.parent
-    subprocess.run(["systemd-run", "--unit=multiseatd-revert", "--collect", f"--on-active={seconds}",
-                    "/bin/sh", "-c", f"PYTHONPATH={root} {shlex.join(command('multiseat.daemon', 'revert'))} || ({REVERT})"],
+    subprocess.run(["systemd-run", "--unit=multiseatd-revert", "--collect", f"--on-active={seconds}s",
+                    "--timer-property=AccuracySec=1s",
+                    "/bin/sh", "-c", f"test -f {PENDING} || exit 0; PYTHONPATH={shlex.quote(str(root))} {shlex.join(command('multiseat.daemon', 'revert'))} || ({REVERT})"],
                    check=True)
 
 
@@ -116,9 +114,14 @@ def _prompt(layout):
 def revert():
     try:
         pending = json.loads(PENDING.read_text())
+    except FileNotFoundError:
+        return agent._result(True, log=["No pending changes"])
     except (OSError, ValueError):
-        return agent._result(False, errors=["nothing to revert"])
-    PENDING.unlink()
+        return agent._result(False, errors=["Cannot read rollback state"])
+    try:
+        PENDING.unlink()
+    except FileNotFoundError:
+        return agent._result(True)
     return _do("apply", {"layout": pending["previous"]})
 
 
@@ -126,38 +129,52 @@ def handle(verb, payload):
     if verb not in VERBS:
         return agent._result(False, errors=["unsupported request"])
     if verb == "confirm":
+        waiting = json.loads(PENDING.read_text()) if PENDING.exists() else None
+        if not waiting or time.time() >= waiting["deadline"]:
+            return agent._result(False, errors=["Confirmation expired."])
+        if "proposed" in waiting:
+            saved = agent.execute("save-layout", {"layout": waiting["proposed"]})
+            if not saved["ok"]:
+                return saved
+        PENDING.unlink()
         _disarm()
-        PENDING.unlink(missing_ok=True)
         return agent._result(True, log=["changes kept"])
     if verb == "revert":
+        result = revert()
         _disarm()
-        return revert()
+        return result
+    if PENDING.exists() and verb != "preview":
+        return agent._result(False, errors=["Keep or revert the current switch first."])
     if verb not in ("apply", "takeover"):
         return _do(verb, payload) if verb == "teardown" else agent.execute(verb, payload)
 
     new = payload["layout"]
     layout = Layout.from_dict(new)
-    if not any(seat.id != "seat0" for seat in layout.enabled_seats()):
-        _disarm()  # going back to normal needs no confirmation
-        PENDING.unlink(missing_ok=True)
-        return _do("apply", payload)
     check = agent.execute("preview", payload)
     if not check["ok"]:
         return check
     previous = _previous(new)
-    if PENDING.exists():  # keep the last layout the user actually confirmed
-        previous = Layout.from_dict(json.loads(PENDING.read_text())["previous"])
-    if not (PENDING.exists() or _risky(check, previous, new)):
-        return _do("apply", payload)
-    replacing = layout.seat("seat0").managed and not MARKER.exists()
-    _arm(previous, 120 if replacing else 60)
+    replacing = layout.seat("seat0").managed and (
+        not MARKER.exists() or any(a["kind"] == "start_unit" and a["scope"] == "seat0"
+                                   for a in check.get("plan", {}).get("actions", [])))
+    try:
+        _arm(previous, 60, new)
+    except Exception:
+        PENDING.unlink(missing_ok=True)
+        raise
     try:
         result = _do("apply", payload)
     except Exception:
-        revert()
+        try:
+            revert()
+        finally:
+            _disarm()
         raise
     if not result["ok"]:
-        revert()
+        restored = revert()
+        _disarm()
+        if not restored["ok"]:
+            result["errors"].extend(restored["errors"])
     elif replacing:
         _prompt(layout)
     return result

@@ -1041,13 +1041,13 @@ class MainWindow(QMainWindow):
             dialog = PreviewDialog(plan, self.host, commands, parent=self)
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
-        payload = {"layout": self.layout.to_dict()}
+        payload = {"layout": self.layout.to_dict(), "require_rollback": True}
 
         takeover = self.layout.seat("seat0").managed and not Path("/run/multiseat/takeover").exists()
         if takeover and not self._confirm(
             "Replace the current desktop?",
-            "This closes your session (save your work). It reverts after 2 minutes unless you "
-            "choose Seats > Keep this setup from a new seat. Needs the multiseat daemon.",
+            "This closes your session (save your work). It reverts after 60 seconds unless you "
+            "select Keep changes. Needs the multiseat daemon.",
         ):
             return
 

@@ -89,6 +89,9 @@ def run_agent(
             reply = json.loads(conn.makefile().readline())
         return AgentResult.from_payload(reply, used="daemon", command=[])
 
+    if (payload or {}).get("require_rollback") and verb in ("apply", "takeover"):
+        return AgentResult(errors=["Automatic rollback requires multiseatd. Check the service and group membership."])
+
     if os.geteuid() == 0:
         from . import agent as agent_module
 

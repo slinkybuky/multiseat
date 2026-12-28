@@ -358,3 +358,22 @@ For an older version, open Releases, select its tag, download multiseat-setup
 and run `chmod +x multiseat-setup` then `./multiseat-setup --cli --this-version`.
 Installers predating single-file releases require a separate checksums file
 for self-update. Download the new installer manually for that first upgrade.
+
+### Switching seats
+
+The editor starts with one main desktop unless it loads a stored layout.
+Use **Add seat** and drag the display and input devices to the new seat.
+With a dedicated GPU, move all of its outputs together. For independent
+outputs on a shared card, enable DRM leases. Sharing the desktop GPU can
+close the desktop session. Save your work first.
+
+**Apply changes** sends the layout to multiseatd. **Switch on drop** opts
+into applying the entire valid layout after a short pause following a move.
+Input moves can happen live. Display changes can restart affected sessions.
+Choose **Keep changes** within 60 seconds or the system timer starts restoring
+the previous layout. A rollback cannot recover closed apps or unsaved data.
+
+**Terminal** opens a terminal on the manager's desktop. For another managed
+seat it uses sudo to run Bash as the active service account with its runtime
+directory and wayland-0 display. This requires permission to run sudo as that
+user. Use the terminal from the main desktop to manage guest seats.

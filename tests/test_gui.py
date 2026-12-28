@@ -126,6 +126,31 @@ class GuiTests(unittest.TestCase):
             os.environ["XDG_CACHE_HOME"] = self._old_cache
         self.temporary.cleanup()
 
+    def test_live_move_and_rollback_popup(self):
+        from unittest.mock import patch
+        from multiseat.gui import safety
+        from multiseat.gui.simple import SimpleWindow
+        layout = make_layout()
+        window = SimpleWindow(layout=layout, host=make_host(), layout_path=self.root / "live.json",
+                              discover=lambda: [replace(d) for d in layout.devices], hotplug=False)
+        self.addCleanup(window.close)
+        before = layout.copy().to_dict()
+        window.live.setChecked(True)
+        window._assign_device("input:living", "seat0")
+        self.assertTrue(window._live_timer.isActive())
+        window._live_timer.stop()
+        with patch.object(window, "_apply_clicked") as apply:
+            window._auto_apply()
+            apply.assert_called_once()
+        with patch.object(safety, "pending", return_value={"previous": before, "deadline": 160}) as pending, \
+             patch.object(safety.time, "time", return_value=100):
+            window._ask_to_keep()
+            self.assertIn("60 seconds", window._keep.label.text())
+            pending.return_value = None
+            window._keep._tick()
+            self.assertIsNone(window._keep)
+            self.assertIn("input:living", [d.id for d in window.layout.devices_for("seat1")])
+
     def test_single_gpu_drops(self):
         from PyQt6.QtCore import QMimeData, QPoint, Qt
         from PyQt6.QtGui import QDragEnterEvent, QDropEvent

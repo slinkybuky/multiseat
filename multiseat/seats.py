@@ -59,6 +59,13 @@ def rules_text(found):
     return "\n".join(lines) + "\n"
 
 
+def drm_owner(card, run=subprocess.run):
+    info = run(["udevadm", "info", "--query=property", "--name", f"/dev/dri/{card}"],
+               check=True, capture_output=True, text=True, timeout=4)
+    return next((line[8:] for line in info.stdout.splitlines()
+                 if line.startswith("ID_SEAT=")), "seat0")
+
+
 def sync(layout, run=subprocess.run):
     """Write the rules, then unplug/replug (in software) only devices that moved."""
     new = assignments(layout)
@@ -72,15 +79,32 @@ def sync(layout, run=subprocess.run):
         RULES.write_text(rules_text(new))
     else:
         RULES.unlink(missing_ok=True)
-    run(["udevadm", "control", "--reload-rules"], check=False)
+    # Record the intended mapping before triggering events so rollback can
+    # undo even a partially completed move.
+    STATE.write_text(json.dumps(new))
+    run(["udevadm", "control", "--reload-rules"], check=True, timeout=5)
+    cards = {}
+    for match in set(old) | set(new):
+        if not match.endswith('/drm/*"'):
+            continue
+        gpu = Path((new.get(match) or old[match])[1])
+        expected = new.get(match, ("seat0",))[0]
+        for node in (gpu / "drm").glob("card[0-9]*"):
+            if node.name[4:].isdigit():
+                cards[node.name] = (expected, str(gpu))
+    retry = {gpu for card, (seat, gpu) in cards.items() if drm_owner(card, run) != seat}
     moved = sorted({(new.get(k) or old[k])[1] for k in set(new) | set(old)
                     if (new.get(k) or ("seat0",))[0] != (old.get(k) or ("seat0",))[0]})
-    moved = [p for p in moved if p and Path(p).exists()]
+    moved = sorted(p for p in set(moved) | retry if p and Path(p).exists())
     # remove+add, because compositors ignore a mere "change" of ID_SEAT
-    for action in ("remove", "add"):
-        for path in moved:
-            run(["udevadm", "trigger", f"--parent-match={path}", f"--action={action}",
-                 *[f"--subsystem-match={s}" for s in SUBSYSTEMS]], check=False)
-        run(["udevadm", "settle"], check=False)
-    STATE.write_text(json.dumps(new))
+    if moved:
+        for action in ("remove", "add"):
+            for path in moved:
+                run(["udevadm", "trigger", f"--parent-match={path}", f"--action={action}",
+                     *[f"--subsystem-match={s}" for s in SUBSYSTEMS]], check=True, timeout=8)
+            run(["udevadm", "settle", "--timeout=8"], check=True, timeout=10)
+    for card, (seat, _) in cards.items():
+        actual = drm_owner(card, run)
+        if actual != seat:
+            raise RuntimeError(f"{card} is still on {actual}, expected {seat}. Check conflicting udev seat rules.")
     return [f"moved {p}" for p in moved]

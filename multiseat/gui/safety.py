@@ -1,5 +1,6 @@
 """Status panel, restart warnings and the keep-or-revert window."""
 import json
+import math
 import subprocess
 import time
 
@@ -56,14 +57,23 @@ def restart_warning(plan):
 class KeepDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.kept = False
+        self.previous = (pending() or {}).get("previous")
         self.setWindowTitle("Is everything working?")
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
         page = QVBoxLayout(self)
+        self.setMinimumWidth(370)
+        title = QLabel("Keep this seat layout?")
+        title.setObjectName("Title")
+        page.addWidget(title)
+        page.addWidget(QLabel("Check your displays, keyboards and mice."))
         self.label = QLabel()
         page.addWidget(self.label)
         row = QHBoxLayout()
         for text, verb in (("Revert now", "revert"), ("Keep changes", "confirm")):
             button = QPushButton(text)
+            if verb == "confirm":
+                button.setObjectName("Primary")
             button.setAutoDefault(verb == "revert")
             button.clicked.connect(lambda _=False, v=verb: self._send(v))
             row.addWidget(button)
@@ -78,13 +88,14 @@ class KeepDialog(QDialog):
         if not wait:
             self.accept()
             return
-        left = max(0, int(wait["deadline"] - time.time()))
-        self.label.setText(f"Keep these changes? Reverting in {left} seconds.")
+        left = max(0, math.ceil(wait["deadline"] - time.time()))
+        self.label.setText(f"Automatically reverting in {left} seconds.")
 
     def _send(self, verb):
         try:
             result = run_agent(verb, {})
             if result.ok:
+                self.kept = verb == "confirm"
                 self.accept()
             else:
                 self.label.setText("; ".join(result.errors))

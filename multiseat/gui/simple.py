@@ -1,18 +1,22 @@
 """The everyday window: graphics cards, seats and devices in plain words."""
+import os
+import subprocess
 import time
 
 from PyQt6.QtCore import QMimeData, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QDrag
-from PyQt6.QtWidgets import QApplication, QCheckBox, QSplitter
-from .widgets import MIME_DEVICE
+from PyQt6.QtWidgets import QApplication, QCheckBox, QSplitter, QLineEdit
 from PyQt6.QtWidgets import (QComboBox, QDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
                              QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from .. import gpu
+from ..daemon import SOCKET
 from ..model import Seat
 from ..planner import build_plan, primary_card
 from . import safety
 from .app import AppsDialog, MainWindow
+from .terminal import terminal_command
+from .widgets import MIME_DEVICE
 
 TYPES = (("Keyboards", "Keyboard"), ("Mice and touchpads", "Mouse"), ("Game controllers", "Gamepad"),
          ("Touch screens and tablets", "Touch|Tablet"), ("Speakers and headsets", "Speaker"),
@@ -96,6 +100,19 @@ class SimpleWindow(MainWindow):
         self.resize(1040, 820)
         root = QWidget()
         page = QVBoxLayout(root)
+        header = QHBoxLayout()
+        title = QLabel("Seats & devices")
+        title.setObjectName("Title")
+        header.addWidget(title)
+        header.addStretch()
+        self.live = QCheckBox("Switch on drop")
+        self.live.setToolTip("Apply all staged changes after a device move. Confirm within 60 seconds.")
+        header.addWidget(self.live)
+        header.addWidget(self._button("+ Add seat", self._add_empty_seat))
+        page.addLayout(header)
+        self._live_timer = QTimer(self)
+        self._live_timer.setSingleShot(True)
+        self._live_timer.timeout.connect(self._auto_apply)
         self.message = QLabel()
         self.message.setWordWrap(True)
         self.progress = QProgressBar()
@@ -110,13 +127,23 @@ class SimpleWindow(MainWindow):
         self.board.setWidgetResizable(True)
         split = QSplitter(Qt.Orientation.Vertical)
         split.addWidget(self.board)
-        split.addWidget(scroll)
+        inventory = QWidget()
+        listing = QVBoxLayout(inventory)
+        listing.setContentsMargins(0, 0, 0, 0)
+        self.search = QLineEdit()
+        self.search.setClearButtonEnabled(True)
+        self.search.setPlaceholderText("Find a device, GPU or connector…")
+        self.search.textChanged.connect(self._filter)
+        listing.addWidget(self.search)
+        listing.addWidget(scroll)
+        split.addWidget(inventory)
         split.setChildrenCollapsible(False)
         split.setSizes([350, 350])
         for widget in (self.message, self.progress, split):
             page.addWidget(widget)
         bar = QHBoxLayout()
         self.apply_button = QPushButton("Apply changes")
+        self.apply_button.setObjectName("Primary")
         self.apply_button.clicked.connect(self._apply_clicked)
         self.stop_button = QPushButton("Stop extra seats")
         self.stop_button.clicked.connect(self._teardown)
@@ -134,6 +161,9 @@ class SimpleWindow(MainWindow):
         self._tick = QTimer(self)
         self._tick.timeout.connect(self._working)
         self._keep = None
+        self._rescan_timer = QTimer(self)
+        self._rescan_timer.setSingleShot(True)
+        self._rescan_timer.timeout.connect(self._rescan_quietly)
         watch = QTimer(self)
         watch.timeout.connect(self._ask_to_keep)
         watch.start(2000)
@@ -146,6 +176,8 @@ class SimpleWindow(MainWindow):
     def _poll_units(self): pass
 
     def _busy_begin(self, message):
+        self._live_timer.stop()
+        self.centralWidget().setEnabled(False)
         self._busy += 1
         self._started, self._doing = time.time(), message
         self.progress.show()
@@ -158,6 +190,7 @@ class SimpleWindow(MainWindow):
         self._busy = max(0, self._busy - 1)
         if self._busy:
             return
+        self.centralWidget().setEnabled(True)
         self._tick.stop()
         self.progress.hide()
         self.apply_button.setEnabled(True)
@@ -171,6 +204,9 @@ class SimpleWindow(MainWindow):
 
     def _report(self, result, title, *, silent=False):
         self._last = [*result.errors, *result.log]
+        if result.ok:
+            self._ask_to_keep()
+            self.status.showMessage("Layout applied" if title == "Apply" else title, 4000)
         if not result.ok:
             QMessageBox.warning(self, "That did not work", "\n".join(result.errors) or "See Details.")
 
@@ -183,7 +219,7 @@ class SimpleWindow(MainWindow):
         if not self._busy:
             problems = self._problems()
             self.message.setText("Before you can apply:\n• " + "\n• ".join(problems) if problems
-                                 else "Ready. Make your changes, then press Apply changes.")
+                                 else "Drag devices between seats. Confirm changes within 60 seconds or the previous layout returns.")
         key = (self.layout.share_gpu, tuple((c.node, c.driver) for c in self.host.cards),
                tuple((s.id, s.name, tuple(s.apps)) for s in self.layout.seats),
                tuple((d.id, d.name, d.kind, d.seat_id, d.connected,
@@ -192,6 +228,16 @@ class SimpleWindow(MainWindow):
             self._drawn = key
             QTimer.singleShot(0, self._draw)  # not while a drop-down is still emitting
 
+    def _filter(self, query):
+        query = query.strip().casefold()
+        for group in self.body.findChildren(QGroupBox):
+            show = False
+            for row in group.findChildren(QWidget, "deviceRow"):
+                matches = query in group.title().casefold() or query in row.property("description")
+                row.setVisible(matches)
+                show |= matches
+            group.setVisible(show or query in group.title().casefold())
+
     def _section(self, title):
         box = QGroupBox(title)
         layout = QVBoxLayout(box)
@@ -199,13 +245,17 @@ class SimpleWindow(MainWindow):
         return layout
 
     def _row(self, parent, text, *widgets, device=None):
-        row = QHBoxLayout()
+        wrapper = QWidget()
+        wrapper.setObjectName("deviceRow")
+        wrapper.setProperty("description", text.casefold())
+        row = QHBoxLayout(wrapper)
+        row.setContentsMargins(0, 0, 0, 0)
         label = DeviceLabel(text, device.id) if device else QLabel(text)
         label.setWordWrap(True)
         row.addWidget(label, 1)
         for widget in widgets:
             row.addWidget(widget)
-        parent.addLayout(row)
+        parent.addWidget(wrapper)
 
     def _button(self, text, action):
         button = QPushButton(text)
@@ -223,8 +273,10 @@ class SimpleWindow(MainWindow):
     def _draw(self):
         while self.rows.count():
             item = self.rows.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
         present = [d for d in self.layout.devices if d.connected]
         main = primary_card(self.host)
         panel = QGroupBox("Seat layout")
@@ -233,31 +285,35 @@ class SimpleWindow(MainWindow):
         share.setChecked(gpu.sharing(self.layout, self.host.cards))
         share.toggled.connect(self._set_sharing)
         controls.addWidget(share)
-        hint = QLabel("Drag monitors, keyboards, mice and other devices onto a seat below. Sharing the desktop GPU requires restarting its display session.")
-        hint.setWordWrap(True)
-        controls.addWidget(hint)
-        controls.addWidget(self._button("Add empty seat", self._add_empty_seat))
+        share.setToolTip("Sharing the main GPU replaces your desktop session. Save work first.")
         seat_row = QHBoxLayout()
         for seat in self.layout.seats:
             target = SeatDrop(seat)
             target.assigned.connect(self._assign_device)
             content = QVBoxLayout(target)
             card_name = gpu.seat_card(self.layout, self.host.cards, seat.id)
-            content.addWidget(QLabel(card_name or "No GPU assigned"))
+            chip = QLabel(f"{seat.id}   ·   {card_name or 'No display'}   ·   {self.plan.seats[seat.id].account if seat.id in self.plan.seats else 'Disabled'}")
+            chip.setObjectName("Chip")
+            content.addWidget(chip)
+            actions = QHBoxLayout()
+            actions.addWidget(self._button("Terminal", lambda sid=seat.id: self._terminal(sid)))
+            if seat.id != "seat0":
+                actions.addWidget(self._button("Apps…", lambda sid=seat.id: self._edit_apps(sid)))
+                actions.addWidget(self._button("Remove", lambda sid=seat.id: self._remove(sid)))
+            actions.addStretch()
+            content.addLayout(actions)
             owned = [d for d in present if d.seat_id == seat.id]
-            for device in owned:
-                title = device.name
+            for device in sorted(owned, key=lambda d: (d.category != "monitor", d.kind)):
+                title = f"{device.kind}   ·   {device.name}"
                 if device.category == "monitor":
                     title += f" · {device.attrs.get('card', '?')} / {connector(device)}"
                 label = DeviceLabel(title, device.id)
+                label.setStyleSheet("QLabel { padding: 5px; border-radius: 5px; background: palette(base); } QLabel:hover { background: palette(highlight); color: palette(highlighted-text); }")
                 label.setWordWrap(True)
                 content.addWidget(label)
             if not owned:
                 content.addWidget(QLabel("Drop devices here"))
             content.addStretch()
-            if seat.id != "seat0":
-                content.addWidget(self._button("Extra apps…", lambda s=seat.id: self._edit_apps(s)))
-                content.addWidget(self._button("Remove seat", lambda s=seat.id: self._remove(s)))
             seat_row.addWidget(target, 1)
         controls.addLayout(seat_row)
         previous = self.board.takeWidget()
@@ -284,6 +340,7 @@ class SimpleWindow(MainWindow):
                 for device in sorted(group, key=lambda d: d.name.casefold()):
                     self._row(box, device.name, self._picker(device), device=device)
         self.rows.addStretch()
+        self._filter(self.search.text())
 
     def _set_sharing(self, enabled):
         self.layout.share_gpu = enabled
@@ -291,7 +348,7 @@ class SimpleWindow(MainWindow):
 
     def _add_empty_seat(self):
         seat_id = self.layout.next_seat_id()
-        self.layout.seats.append(Seat(id=seat_id, name=f"Seat {len(self.layout.seats) + 1}",
+        self.layout.seats.append(Seat(id=seat_id, name=f"Seat {seat_id[4:]}",
                                       account_mode="temporary_guest", account_name=""))
         self._touch()
 
@@ -307,7 +364,7 @@ class SimpleWindow(MainWindow):
             self.layout.share_gpu = True
             screens = [d for d in screens if d.seat_id == "seat0"][-1:]
         seat_id = self.layout.next_seat_id()
-        self.layout.seats.append(Seat(id=seat_id, name=f"Seat {len(self.layout.seats) + 1}",
+        self.layout.seats.append(Seat(id=seat_id, name=f"Seat {seat_id[4:]}",
                                       account_mode="temporary_guest", account_name=""))
         for screen in screens:
             screen.seat_id = seat_id
@@ -331,37 +388,78 @@ class SimpleWindow(MainWindow):
 
     def _touch(self):
         gpu.configure(self.layout, self.host.cards)
+        self._live_timer.stop()
         self._autosave.start()
-        self._refresh()  # nothing is applied until you ask
+        self._refresh()
 
     def _on_hotplug(self, event):
-        if not self._busy:
-            QTimer.singleShot(800, self._rescan_quietly)
+        self._rescan_timer.start(800)
 
     def _rescan_quietly(self):
+        if self._busy or self._keep:
+            self._rescan_timer.start(1000)
+            return
         try:
+            from ..host import detect
+            self.host = detect()
             self._load_devices()  # new devices land on the main seat
+        except Exception as error:
+            self.status.showMessage(f"Rescan failed: {error}", 5000)
         finally:
             self._refresh()
 
-    def _auto_apply(self): pass
+    def _terminal(self, seat_id):
+        try:
+            subprocess.Popen(terminal_command(seat_id), start_new_session=True)
+        except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+            QMessageBox.warning(self, "Terminal unavailable", str(error))
+
+    def _assign_device(self, device_id, seat_id):
+        if self._busy or self._keep or not self.layout.seat(seat_id):
+            return
+        device = next((d for d in self.layout.devices if d.id == device_id and d.connected), None)
+        if not device or device.seat_id == seat_id:
+            return
+        super()._assign_device(device_id, seat_id)
+        if self.live.isChecked():
+            self._live_timer.start(900)
+
+    def _auto_apply(self):
+        if self.live.isChecked() and not self._busy and not self._keep and self.plan.ok:
+            self._apply_clicked()
 
     def _apply_clicked(self):
-        extra = any(s.id != "seat0" for s in self.layout.enabled_seats())
+        self._live_timer.stop()
+        if self._busy or self._keep:
+            return
+        if not os.access(SOCKET, os.W_OK):
+            QMessageBox.warning(self, "Automatic rollback unavailable",
+                                "Start multiseatd and check your multiseat group membership before switching.")
+            return
         self._refresh()
-        if extra and self.plan.errors:
+        if self.plan.errors:
             QMessageBox.information(self, "Not ready yet", "\n".join(self._problems()))
             return
-        warning = safety.restart_warning(self.plan)
+        warning = safety.restart_warning(self._filtered_plan())
         if warning and not self._confirm("Displays will restart", warning):
             return
         self._apply(silent=True)
 
     def _ask_to_keep(self):
-        if safety.pending() and self._keep is None:
+        if not self._busy and self._keep is None and safety.pending():
             self._keep = safety.KeepDialog(self)
-            self._keep.finished.connect(lambda _: setattr(self, "_keep", None))
+            self._keep.setWindowModality(Qt.WindowModality.WindowModal)
+            self._keep.finished.connect(self._switch_finished)
             self._keep.show()
+
+    def _switch_finished(self, _code):
+        dialog, self._keep = self._keep, None
+        if not dialog.kept and dialog.previous and not safety.pending():
+            self.layout = type(self.layout).from_dict(dialog.previous)
+            self._load_devices()
+            self._touch()
+            self.status.showMessage("Previous layout restored in editor.", 5000)
+        dialog.deleteLater()
 
     def _details(self):
         QMessageBox.information(self, "Details", safety.report(self.layout)

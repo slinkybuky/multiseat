@@ -12,6 +12,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,47 @@ def _result(ok: bool, log: list[str] | None = None, errors: list[str] | None = N
     }
     payload.update(extra)
     return payload
+
+
+def _running(unit):
+    return subprocess.run(["systemctl", "is-active", "--quiet", unit],
+                          timeout=4, check=False).returncode == 0
+
+
+def _check_displays(plan, started):
+    """Wait for the actual compositor, not just systemd-run's exit status."""
+    from .seats import drm_owner
+    targets = [s for s in plan.seats.values() if s.managed and
+               (s.unit in started or s.mode == "per_card")]
+    if not targets:
+        return []
+    deadline = time.monotonic() + 8
+    while True:
+        errors = []
+        for seat in targets:
+            hint = f"See journalctl -b -u {seat.unit}"
+            if not _running(seat.unit):
+                errors.append(f"{seat.name} is not running. {hint}")
+                continue
+            if seat.mode != "per_card":
+                continue
+            owner = drm_owner(seat.card)
+            if owner != seat.seat_id:
+                errors.append(f"{seat.card} belongs to {owner}, expected {seat.seat_id}.")
+                continue
+            pid = subprocess.check_output(["systemctl", "show", seat.unit, "-p", "MainPID",
+                                           "--value"], text=True, timeout=3).strip()
+            node = f"/dev/dri/{seat.card}"
+            if not pid.isdigit() or not any(str(fd.resolve()) == node
+                                            for fd in Path(f"/proc/{pid}/fd").glob("*")):
+                errors.append(f"{seat.name} has not opened {node}. {hint}")
+            for connector in seat.connectors:
+                enabled = Path("/sys/class/drm") / Path(connector).name / "enabled"
+                if enabled.is_file() and enabled.read_text().strip() == "disabled":
+                    errors.append(f"{connector} is disabled. {hint}")
+        if not errors or time.monotonic() >= deadline:
+            return errors
+        time.sleep(0.4)
 
 
 def execute(verb: str, payload: dict[str, Any], *, dry_run: bool = False) -> dict[str, Any]:
@@ -117,7 +159,14 @@ def execute(verb: str, payload: dict[str, Any], *, dry_run: bool = False) -> dic
     if os.geteuid() != 0:
         return _result(False, errors=["The agent must run as root to change the system."])
 
-    filtered = plan if verb in ("boot", "teardown") else filter_plan(plan, AppliedState.load().to_dict())
+    state = AppliedState.load().to_dict()
+    # A cached signature is not evidence that the compositor is still alive.
+    if verb == "apply":
+        for sid in list(state["seats"]):
+            seat = plan.seats.get(sid)
+            if seat and seat.managed and not _running(seat.unit):
+                del state["seats"][sid]
+    filtered = plan if verb in ("boot", "teardown") else filter_plan(plan, state)
     executor = Executor(host, dry_run=False)
     filtered.actions = [x for x in filtered.actions if x.kind != "attach"]
     from . import session
@@ -128,8 +177,18 @@ def execute(verb: str, payload: dict[str, Any], *, dry_run: bool = False) -> dic
         from . import seats
         if verb == "teardown":
             layout.devices = []
-        moved = seats.sync(layout)
+        try:
+            moved = seats.sync(layout)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            return _result(False, errors=[f"Device switch failed: {error}"])
     result = executor.apply(filtered)
+    if result.ok and verb != "teardown":
+        started = {a.data["unit"] for a in filtered.actions if a.kind == "start_unit"}
+        try:
+            for error in _check_displays(plan, started):
+                result.fail(error)
+        except (OSError, subprocess.SubprocessError) as error:
+            result.fail(f"Could not verify the display switch: {error}")
     if result.ok and verb == "teardown":
         moved += session.audio(layout) + session.remove_guests()
     elif result.ok:
