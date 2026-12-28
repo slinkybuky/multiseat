@@ -46,6 +46,16 @@ esac
                    XDG_SESSION_ID="41", XDG_SEAT="seat1")
         return subprocess.run(cmd, env=env, cwd=self.root, text=True, capture_output=True, timeout=5)
 
+    def test_main_session_uses_active_vt(self):
+        data = {"unit": "multiseat-seat0", "user": "main", "argv": ["labwc"],
+                "env": {"XDG_SEAT": "seat0", "DRM_LEASE": "seat0-card1"}}
+        with patch.object(Path, "read_text", return_value="tty7\n"):
+            cmd = backend._systemd_run(data)
+        self.assertIn("--property=TTYPath=/dev/tty7", cmd)
+        self.assertIn("--setenv=XDG_VTNR=7", cmd)
+        data["env"]["XDG_SEAT"] = "seat1"
+        self.assertFalse(any("VTNR" in a or "TTYPath" in a for a in backend._systemd_run(data)))
+
     def test_greeter_to_desktop(self):
         result = self.launch()
         self.assertEqual(result.returncode, 0, result.stderr)

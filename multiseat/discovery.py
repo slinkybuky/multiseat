@@ -212,12 +212,22 @@ def discover_inputs(input_root: Path = INPUT_ROOT) -> list[Device]:
 
         attrs: dict[str, str] = {}
         parent = usb_parent(resolved) if resolved.exists() else None
-        bluetooth = read_text(device_dir / "id" / "bustype") == "0005" and uniq
+        bluetooth = read_text(device_dir / "id" / "bustype") == "0005"
         if bluetooth:
-            # phys is the *adapter's* address, so group by the device's own
-            group_id = f"input:bt:{uniq}"
+            # The adapter can serve several controllers. The Bluetooth HID
+            # device owns both the input subtree and its sibling hidraw node.
+            hid = next((p for p in resolved.parents if p.name.startswith("0005:")), None)
+            if hid:
+                attrs["hid"] = str(hid)
+                props = dict(line.split("=", 1) for line in read_text(hid / "uevent").splitlines()
+                             if "=" in line)
+                if props.get("HID_UNIQ"):
+                    attrs["hid_uniq"] = props["HID_UNIQ"]
+            if uniq:
+                attrs["uniq"] = uniq
+            identity = uniq or attrs.get("hid_uniq")
+            group_id = f"input:bt:{identity}" if identity else f"input:bt-path:{hid or resolved}"
             label = read_text(device_dir / "name", event_dir.name)
-            attrs["uniq"] = uniq
         elif parent is not None:
             vendor = read_text(parent / "idVendor").lower()
             product_id = read_text(parent / "idProduct").lower()

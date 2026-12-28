@@ -36,7 +36,7 @@ def takeover(payload):
         return check
     MARKER.parent.mkdir(parents=True, exist_ok=True)
     MARKER.touch()
-    subprocess.run(["systemctl", "stop", DM], check=False)
+    subprocess.run(["systemctl", "stop", DM], check=True, timeout=20)
     return agent.execute("apply", payload)
 
 
@@ -106,9 +106,12 @@ def _disarm():
 
 def _prompt(layout):
     """Open the keep/revert window on the replaced desktop."""
-    subprocess.run(["systemd-run", "--collect", f"--setenv=PYTHONPATH={Path(__file__).resolve().parent.parent}", f"--uid={layout.seat('seat0').account_name}",
-                    "--property=PAMName=login", "--property=Restart=on-failure", "--property=RestartSec=3",
-                    "--setenv=XDG_SEAT=seat0", "--setenv=WAYLAND_DISPLAY=wayland-0",
+    from .handoff import WAIT_FOR_DISPLAY
+    # Use the compositor's session instead of opening another PAM login on seat0.
+    subprocess.run(["systemd-run", "--collect", "--expand-environment=no",
+                    f"--setenv=PYTHONPATH={Path(__file__).resolve().parent.parent}",
+                    f"--uid={layout.seat('seat0').account_name}", "--setenv=XDG_SEAT=seat0",
+                    "/bin/sh", "-c", WAIT_FOR_DISPLAY, "multiseat-confirm",
                     *command("multiseat.gui.app", "--confirm-only")], check=False)
 
 

@@ -1,0 +1,24 @@
+--- a/drm-lease-manager/lease-manager.c
++++ b/drm-lease-manager/lease-manager.c
+@@ -521,6 +521,21 @@
+ 		goto err;
+ 	}
+ 
++	/* The display manager can exit before its compositor drops master.
++	 * Opening cardN in that interval leaves this fd a non-master even
++	 * after the other compositor exits. Acquire it before advertising
++	 * any leases, or fail so the seat daemon can roll back. */
++	for (int attempt = 0; !drmIsMaster(lm->drm_fd); ++attempt) {
++		if (drmSetMaster(lm->drm_fd) == 0)
++			break;
++		if (attempt >= 29) {
++			ERROR_LOG("Cannot acquire DRM master on %s: %s\n",
++				  device, strerror(errno));
++			goto err;
++		}
++		usleep(100000);
++	}
++
+ 	/* When -u option set at args. Enable universal planes so that ALL
+ 	   planes, even primary and cursor planes can be assigned from lease
+ 	   configurations. */

@@ -374,6 +374,12 @@ Functions sharing a single Linux input node move together.
 **Disconnected** lists unplugged devices and their last seats. The editor
 refreshes automatically and remembers assignments when devices return.
 Input moves can happen live. Display changes can restart affected sessions.
+
+For USB or Bluetooth gamepads, move the controller before starting Steam or
+a game on the destination seat. If the previous seat still has the controller
+open, Multiseat reports the app and cancels the move. Exit that app and try
+again. When a Bluetooth device exposes multiple functions, its raw HID
+interface follows the gamepad.
 Choose **Keep changes** within 60 seconds or the system timer starts restoring
 the previous layout. A rollback cannot recover closed apps or unsaved data.
 

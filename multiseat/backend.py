@@ -58,6 +58,14 @@ def _systemd_run(data: dict[str, Any]) -> list[str]:
         argv.append(f"--uid={user}")
         if not data.get("seat_app"):
             argv.append("--property=PAMName=login")
+            if data.get("env", {}).get("XDG_SEAT") == "seat0":
+                # logind requires a VT for a graphical session on the main
+                # seat. Read it at launch, after the display manager stopped.
+                tty = Path("/sys/class/tty/tty0/active").read_text().strip()
+                number = tty.removeprefix("tty")
+                if not tty.startswith("tty") or not number.isdigit() or not 1 <= int(number) <= 63:
+                    raise RuntimeError("Cannot identify the active virtual terminal for seat0")
+                argv.extend([f"--property=TTYPath=/dev/{tty}", f"--setenv=XDG_VTNR={number}"])
     if data.get("lease_sockets"):
         # systemd owns the directory lifetime. Separate cards must not remove
         # each other's sockets when one of the managers stops.

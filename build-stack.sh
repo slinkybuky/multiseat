@@ -18,6 +18,7 @@ Version: 1.0
 Cflags: -I%s/include
 Libs: -L%s/lib -ltoml
 ' "$STACK" "$STACK" > $STACK/lib/pkgconfig/libtoml.pc
+git -C drm-lease-manager apply "$SRC/drm-lease-manager.patch"
 meson setup drm-lease-manager/build drm-lease-manager --prefix=$STACK --libdir=lib
 ninja -C drm-lease-manager/build install
 mkdir -p labwc/subprojects && rm -rf labwc/subprojects/wlroots && mv wlroots labwc/subprojects/wlroots
