@@ -189,6 +189,24 @@ def allowed(uid):
     return group.gr_gid in os.getgrouplist(user.pw_name, user.pw_gid)
 
 
+def grant_current_members():
+    """Allow already-authorized accounts even before their next desktop login."""
+    entries = []
+    for name in grp.getgrnam("multiseat").gr_mem:
+        try:
+            uid = pwd.getpwnam(name).pw_uid
+        except KeyError:
+            continue
+        if uid and allowed(uid):
+            entries.append(f"u:{uid}:rw")
+    if entries:
+        try:
+            subprocess.run(["/usr/bin/setfacl", "-m", ",".join(entries), str(SOCKET)],
+                           check=True, timeout=5)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"Using group permissions only: {error}", file=sys.stderr)
+
+
 def serve():
     SOCKET.parent.mkdir(parents=True, exist_ok=True)
     SOCKET.unlink(missing_ok=True)
@@ -196,6 +214,7 @@ def serve():
         server.bind(str(SOCKET))
         shutil.chown(SOCKET, group="multiseat")
         SOCKET.chmod(0o660)
+        grant_current_members()
         server.listen()
         while True:
             conn, _ = server.accept()

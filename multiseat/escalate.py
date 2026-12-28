@@ -11,6 +11,8 @@ import os
 import shutil
 import subprocess
 import sys
+import socket
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -68,6 +70,65 @@ def manual_command(verb: str) -> str:
     return f"sudo env PYTHONPATH={package_root()} {' '.join(command('multiseat.agent', verb, '--stdin'))}"
 
 
+def _connect(path, timeout):
+    conn = socket.socket(socket.AF_UNIX)
+    try:
+        conn.settimeout(timeout)
+        conn.connect(str(path))
+        return conn
+    except OSError:
+        conn.close()
+        raise
+
+
+def _authorize(argv):
+    result = subprocess.run(["/usr/bin/pkexec", *argv], text=True, capture_output=True,
+                            timeout=90, check=False)
+    if result.returncode:
+        raise EscalationError(result.stderr.strip() or "Administrator authorization was cancelled.")
+
+
+def _daemon_connection(timeout):
+    from .daemon import SOCKET, allowed
+
+    started = granted = False
+    for attempt in range(32):
+        try:
+            return _connect(SOCKET, timeout)
+        except (FileNotFoundError, ConnectionRefusedError):
+            if not started:
+                _authorize(["/usr/bin/systemctl", "start", "multiseatd.service"])
+                started = True
+            time.sleep(0.1)
+        except PermissionError:
+            uid = os.getuid()
+            try:
+                member = allowed(uid)
+            except KeyError:
+                member = False
+            if not member:
+                raise EscalationError("This account is not authorized. Run the Multiseat installer from your own account.")
+            if granted or not SOCKET.is_socket() or SOCKET.stat().st_uid != 0:
+                raise EscalationError("Access denied to the Multiseat socket. Check journalctl -b -u multiseatd.")
+            # Older daemons may lack startup ACLs. Only grant the calling member
+            # access to this root-owned socket. The daemon also checks SO_PEERCRED.
+            _authorize(["/usr/bin/setfacl", "-m", f"u:{uid}:rw", str(SOCKET)])
+            granted = True
+    raise EscalationError("multiseatd did not become ready. Check journalctl -b -u multiseatd.")
+
+
+def daemon_request(verb, payload, timeout):
+    # Retry only connection setup. A lost reply must never replay an apply.
+    try:
+        with _daemon_connection(timeout) as conn:
+            conn.sendall(json.dumps({"verb": verb, "payload": payload}).encode() + b"\n")
+            with conn.makefile() as reader:
+                reply = json.loads(reader.readline())
+        return AgentResult.from_payload(reply, used="daemon", command=[])
+    except (OSError, ValueError, subprocess.SubprocessError, EscalationError) as error:
+        return AgentResult(errors=[f"Multiseat service: {error}"], used="daemon")
+
+
 def run_agent(
     verb: str,
     payload: dict[str, Any] | None = None,
@@ -79,18 +140,9 @@ def run_agent(
     data = json.dumps(payload or {})
     from .daemon import SOCKET, VERBS
 
-    if verb in VERBS and not dry_run and SOCKET.exists() and os.access(SOCKET, os.W_OK):
-        import socket
-
-        with socket.socket(socket.AF_UNIX) as conn:
-            conn.settimeout(timeout)
-            conn.connect(str(SOCKET))
-            conn.sendall(json.dumps({"verb": verb, "payload": payload or {}}).encode() + b"\n")
-            reply = json.loads(conn.makefile().readline())
-        return AgentResult.from_payload(reply, used="daemon", command=[])
-
-    if (payload or {}).get("require_rollback") and verb in ("apply", "takeover"):
-        return AgentResult(errors=["Automatic rollback requires multiseatd. Check the service and group membership."])
+    guarded = (payload or {}).get("require_rollback") or verb in {"confirm", "revert", "takeover"}
+    if verb in VERBS and not dry_run and (guarded or SOCKET.exists()):
+        return daemon_request(verb, payload or {}, timeout)
 
     if os.geteuid() == 0:
         from . import agent as agent_module

@@ -40,7 +40,7 @@ echo "::step 2 Installing packages"
 REC=/var/lib/multiseat/install; mkdir -p $REC
 [[ -f $REC/udev-before ]] || ls /etc/udev/rules.d/72-seat-* > $REC/udev-before 2>/dev/null || true
 before=$(mktemp); pacman -Qq | sort > "$before"
-pacman -S --needed --noconfirm base-devel git meson ninja cmake pkgconf python python-pyqt6 sudo \
+pacman -S --needed --noconfirm base-devel git meson ninja cmake pkgconf python python-pyqt6 sudo acl \
   weston labwc libdrm libinput wayland wayland-protocols libxkbcommon pixman seatd hwdata \
   libdisplay-info libliftoff mesa libxml2 cairo pango glib2 librsvg libpng xorg-xwayland \
   xcb-util-wm xcb-util-renderutil xcb-util-cursor pipewire pipewire-pulse wireplumber bluez-utils \

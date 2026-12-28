@@ -1,5 +1,4 @@
 """The everyday window: graphics cards, seats and devices in plain words."""
-import os
 import subprocess
 import time
 
@@ -10,7 +9,6 @@ from PyQt6.QtWidgets import (QComboBox, QDialog, QGroupBox, QHBoxLayout, QLabel,
                              QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from .. import gpu
-from ..daemon import SOCKET
 from ..model import Seat
 from ..planner import build_plan, primary_card
 from . import safety
@@ -431,10 +429,6 @@ class SimpleWindow(MainWindow):
     def _apply_clicked(self):
         self._live_timer.stop()
         if self._busy or self._keep:
-            return
-        if not os.access(SOCKET, os.W_OK):
-            QMessageBox.warning(self, "Automatic rollback unavailable",
-                                "Start multiseatd and check your multiseat group membership before switching.")
             return
         self._refresh()
         if self.plan.errors:
