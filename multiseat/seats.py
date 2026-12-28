@@ -15,14 +15,16 @@ def _q(value):
     return "".join(c for c in str(value) if c not in '"*?[]|\\\n')
 
 
-def match_for(device):
+def match_for(device, *, split=False):
     a = device.attrs
-    if a.get("uniq"):  # Bluetooth: stable across reconnects
+    if not split and a.get("uniq"):  # Bluetooth: stable across reconnects
         return f'ATTRS{{uniq}}=="{_q(a["uniq"])}"'
-    if a.get("vid") and a.get("serial"):
+    if not split and a.get("vid") and a.get("serial"):
         return (f'ATTRS{{idVendor}}=="{_q(a["vid"])}", ATTRS{{idProduct}}=="{_q(a["pid"])}", '
                 f'ATTRS{{serial}}=="{_q(a["serial"])}"')
     path = a.get("sysfs") or device.path
+    if not split and a.get("input_group") and a.get("usb"):
+        path = a["usb"]
     if device.category == "audio" and path:
         parent = usb_parent(Path(path))
         if parent and (parent / "serial").is_file():  # survives replugging elsewhere
@@ -37,6 +39,10 @@ def assignments(layout):
     """{rule match: seat} for every device that belongs outside seat0."""
     active = {s.id for s in layout.enabled_seats()}
     found = {}
+    owners = {}
+    for d in layout.devices:
+        if group := d.attrs.get("input_group"):
+            owners.setdefault(group, set()).add(d.seat_id)
     for d in layout.devices:
         if d.seat_id == "seat0" or d.seat_id not in active:
             continue
@@ -47,13 +53,21 @@ def assignments(layout):
                 gpu = sysfs.split("/drm/")[0]
                 found[f'DEVPATH=="{_q(gpu[4:])}/drm/*"'] = (d.seat_id, gpu)
             continue
-        match = match_for(d)
+        group = d.attrs.get("input_group")
+        split = group and len(owners[group]) > 1
+        # A receiver-wide serial rule would also move the siblings left on seat0.
+        if split and not d.connected:
+            continue
+        match = match_for(d, split=split)
         if match:
             # Sibling functions may share both the serial and the USB path.
             scope = ("video4linux" if d.kind == "Camera" else
                      "sound" if d.category == "audio" else "input|hidraw")
             match = f'SUBSYSTEM=="{scope}", {match}'
-            found[match] = (d.seat_id, d.attrs.get("sysfs") or d.path)
+            path = d.attrs.get("sysfs") or d.path
+            if group and not split and d.attrs.get("usb"):
+                path = d.attrs["usb"]
+            found[match] = (d.seat_id, path)
     return found
 
 

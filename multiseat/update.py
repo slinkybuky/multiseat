@@ -6,9 +6,11 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+from pathlib import Path
 
 from . import __version__
 from ._repo import REPO
+from .model import cache_home
 
 NAME = "multiseat-setup"
 
@@ -44,6 +46,12 @@ def replace_installer(release, progress=None):
     if not getattr(sys, "frozen", False):
         raise RuntimeError("Only a compiled installer can replace itself.")
     path = os.path.realpath(sys.executable)
+    download(release, path, os.stat(path).st_mode & 0o777, progress)
+    return path
+
+
+def download(release, path, mode=0o700, progress=None):
+    """Write a verified installer atomically, without buffering the binary in RAM."""
     assets = {a["name"]: a for a in release["assets"]}
     asset = assets[NAME]
     expected = _digest(asset, assets)
@@ -59,31 +67,85 @@ def replace_installer(release, progress=None):
                     progress(out.tell(), total)
         if expected != "sha256:" + checksum.hexdigest():
             raise ValueError("Installer checksum mismatch. The original installer was kept.")
-        os.chmod(staged, os.stat(path).st_mode & 0o777)
+        os.chmod(staged, mode)
         os.replace(staged, path)
-    return path
+
+
+def installer_env():
+    env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
 
 
 def launch(path, *args):
-    env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
-    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-    return subprocess.call([path, *args], env=env)
+    return subprocess.call([path, *args], env=installer_env())
+
+
+def installer_path():
+    return cache_home() / "multiseat" / "updates" / NAME
+
+
+def cleanup_installer():
+    path = installer_path()
+    if not path.parent.is_symlink():
+        path.unlink(missing_ok=True)
+
+
+def check_and_download(progress=None):
+    """Interactive update for standalone installations only."""
+    release = latest()
+    tag = release["tag_name"]
+    if not newer(tag, __version__):
+        return None
+    if Path("/opt/multiseat/uninstall.sh").exists():
+        owner = subprocess.run(["pacman", "-Qo", "/opt/multiseat/uninstall.sh"],
+                               capture_output=True, timeout=15)
+        if owner.returncode != 1:
+            raise RuntimeError(f"{tag} is available. Use your package manager to update Multiseat.")
+    path = installer_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.parent.is_symlink():
+        raise OSError("The update directory is a symbolic link.")
+    if progress:
+        progress(0, 0)
+    download(release, path, progress=progress)
+    return path
+
+
+def open_installer(path):
+    return subprocess.Popen([str(path), "--this-version"], env=installer_env(), start_new_session=True)
+
+
+TIMER = "multiseat-update.timer"
+
+
+def timer_enabled():
+    result = subprocess.run(["systemctl", "is-enabled", TIMER], capture_output=True,
+                            text=True, timeout=10)
+    if result.stdout.strip() not in ("enabled", "disabled"):
+        raise RuntimeError("Automatic updates require the standalone installation.")
+    return result.stdout.strip() == "enabled"
+
+
+def set_timer(enabled):
+    result = subprocess.run(["pkexec", "/usr/bin/systemctl", "enable" if enabled else "disable",
+                             "--now", TIMER], capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "Administrator approval was declined.")
+    if timer_enabled() != enabled:
+        raise RuntimeError("The update timer setting did not change.")
+    return enabled
 
 
 def run_release(release, *args):
     """Download a release's installer, check it, and run it."""
-    assets = {a["name"]: a for a in release["assets"]}
-    asset = assets[NAME]
-    data = _get(asset["browser_download_url"])
-    digest = _digest(asset, assets)
-    if digest != "sha256:" + hashlib.sha256(data).hexdigest():
-        print("Checksum mismatch, not installing.")
-        return 1
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, NAME)
-        with open(path, "wb") as out:
-            out.write(data)
-        os.chmod(path, 0o755)
+        try:
+            download(release, path)
+        except ValueError as error:
+            print(error)
+            return 1
         if "--automatic" in args and busy():
             print("Update deferred: system became busy during download.")
             return 0
@@ -124,7 +186,6 @@ def main():
 
 def busy():
     """Fail closed if systemd cannot confirm the machine is idle."""
-    from pathlib import Path
     if any(Path(path).exists() for path in (
         "/run/multiseat/pending.json", "/run/multiseat/takeover", "/var/lib/pacman/db.lck"
     )):

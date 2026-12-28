@@ -1,4 +1,5 @@
 """The everyday window: graphics cards, seats and devices in plain words."""
+from collections import Counter
 import subprocess
 import time
 
@@ -15,6 +16,7 @@ from ..model import Seat
 from ..planner import build_plan, primary_card
 from . import plasma, safety
 from .app import AppsDialog, MainWindow
+from .settings import SettingsPage
 from .terminal import terminal_command
 from .widgets import COMPOSITOR_LABELS, MIME_DEVICE
 
@@ -24,14 +26,50 @@ def connector(device):
         f"{attrs.get('card')}-") or "unknown output"
 
 
+def device_title(device):
+    title = f"{device.kind}   ·   {device.name}"
+    if device.category == "monitor":
+        title += f" · {device.attrs.get('card', '?')} / {connector(device)}"
+    return title
+
+
+def device_bundles(devices, seat_id):
+    groups = {}
+    counts = Counter(d.attrs.get("input_group") for d in devices)
+    for d in devices:
+        if d.category == "monitor":
+            continue
+        group = d.attrs.get("input_group")
+        identity = d.attrs.get("usb") or d.attrs.get("uniq")
+        if not identity and group and counts[group] > 1:
+            identity = group
+        if not identity and d.name.strip():
+            identity = "name:" + " ".join(d.name.casefold().split())
+        if identity:
+            groups.setdefault("bundle:" + identity, []).append(d)
+    # A split device may have several remaining functions on each seat.
+    return {key if seat_id == "seat0" else f"{key}:{seat_id}": sorted(parts, key=lambda d: d.kind)
+            for key, parts in groups.items() if len(parts) > 1}
+
+
 class DeviceLabel(QLabel):
     def __init__(self, text, device_id):
         super().__init__(text)
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.device_id = device_id
+        self.setWordWrap(True)
+        self.setStyleSheet("QLabel { padding: 5px; border-radius: 5px; background: palette(base); } "
+                           "QLabel:hover { background: palette(highlight); color: palette(highlighted-text); }")
+        self.arrow = None
         self.press = None
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setToolTip("Drag this device onto a seat")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        arrow = self.arrow
+        if arrow:
+            arrow.move(self.width() - arrow.width() - 2, (self.height() - arrow.height()) // 2)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -93,9 +131,6 @@ class SimpleWindow(MainWindow):
         title.setObjectName("Title")
         header.addWidget(title)
         header.addStretch()
-        self.live = QCheckBox("Switch on drop")
-        self.live.setToolTip("Apply all staged changes after a device move. Confirm within 60 seconds.")
-        header.addWidget(self.live)
         header.addWidget(self._button("+ Add seat", self._add_empty_seat))
         page.addLayout(header)
         self._live_timer = QTimer(self)
@@ -112,6 +147,12 @@ class SimpleWindow(MainWindow):
         self.offline = QListWidget()
         self.tabs.addTab(self.board, "Connected")
         self.tabs.addTab(self.offline, "Disconnected")
+        self.settings = SettingsPage(self)
+        self.tabs.addTab(self.settings, "Settings")
+        self.live = self.settings.live
+        self.live.toggled.connect(self._live_timer.stop)
+        self.settings.displays.toggled.connect(self._live_timer.stop)
+        self._display_moves = {}
         for widget in (self.message, self.progress, self.tabs):
             page.addWidget(widget)
         self._scanning = False
@@ -179,6 +220,8 @@ class SimpleWindow(MainWindow):
     def _report(self, result, title, *, silent=False):
         self._last = [*result.errors, *result.log]
         if result.ok:
+            if title == "Apply":
+                self._display_moves.clear()
             self._ask_to_keep()
             self.status.showMessage("Layout applied" if title == "Apply" else title, 4000)
         if not result.ok:
@@ -200,7 +243,8 @@ class SimpleWindow(MainWindow):
                tuple((s.seat_id, s.mode, s.compositor, s.account) for s in self.plan.seats.values()),
                tuple((s.id, s.name, s.enabled, s.compositor, s.display_mode, tuple(s.apps)) for s in self.layout.seats),
                tuple((d.id, d.name, d.kind, d.seat_id, d.connected,
-                       d.attrs.get("usb"), d.attrs.get("card"), d.attrs.get("connector")) for d in self.layout.devices))
+                       d.attrs.get("usb"), d.attrs.get("input_group"), d.attrs.get("uniq"), tuple(d.members),
+                       d.attrs.get("card"), d.attrs.get("connector")) for d in self.layout.devices))
         if key != self._drawn:
             self._drawn = key
             QTimer.singleShot(0, self._draw)  # not while a drop-down is still emitting
@@ -212,22 +256,27 @@ class SimpleWindow(MainWindow):
 
     def _bundle_row(self, content, key, parts):
         name = min((d.name for d in parts), key=len)
-        row = QHBoxLayout()
-        button = QPushButton()
-        button.setCheckable(True)
-        button.setFixedWidth(32)
-        button.setAccessibleName(f"Show functions of {name}")
-        row.addWidget(button)
-        label = DeviceLabel(name + "  ·  " + " / ".join(d.kind for d in parts), key)
-        label.setWordWrap(True)
+        kinds = " + ".join(dict.fromkeys(d.kind for d in parts))
+        label = DeviceLabel(f"{kinds}   ·   {name}", key)
         label.setToolTip("Drag the whole device or expand to move one function")
-        row.addWidget(label, 1)
-        content.addLayout(row)
+        label.setContentsMargins(0, 0, 24, 0)
+        button = label.arrow = QPushButton(label)
+        button.setCheckable(True)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setFixedSize(22, 22)
+        button.setStyleSheet("QPushButton { padding: 0; margin: 0; border: none; "
+                             "background: transparent; }")
+        button.setAccessibleName(f"Show functions of {name}")
+        content.addWidget(label)
         children = QWidget()
         column = QVBoxLayout(children)
-        column.setContentsMargins(40, 0, 0, 0)
+        column.setContentsMargins(18, 0, 0, 0)
+        titles = Counter(device_title(d) for d in parts)
         for d in parts:
-            column.addWidget(DeviceLabel(d.kind, d.id))
+            title = device_title(d)
+            if titles[title] > 1:
+                title += " · " + (d.members[0].rsplit("/", 1)[-1] if d.members else d.id)
+            column.addWidget(DeviceLabel(title, d.id))
         content.addWidget(children)
 
         def toggle(opened):
@@ -248,11 +297,7 @@ class SimpleWindow(MainWindow):
         self.tabs.setTabText(1, f"Disconnected ({self.offline.count()})")
         present = [d for d in self.layout.devices if d.connected]
         main = primary_card(self.host)
-        by_usb = {}
-        for d in present:
-            if d.category != "monitor" and d.attrs.get("usb"):
-                by_usb.setdefault("bundle:" + d.attrs["usb"], []).append(d)
-        self._bundles = {k: sorted(v, key=lambda d: d.kind) for k, v in by_usb.items() if len(v) > 1}
+        self._bundles = {}
         panel = QGroupBox("Seat layout")
         controls = QVBoxLayout(panel)
         share = QCheckBox("Allow multiple seats on the same GPU (DRM leases)")
@@ -308,20 +353,15 @@ class SimpleWindow(MainWindow):
             actions.addStretch()
             content.addLayout(actions)
             owned = [d for d in present if d.seat_id == seat.id]
-            for key, parts in self._bundles.items():
-                if all(d.seat_id == seat.id for d in parts):
-                    self._bundle_row(content, key, parts)
+            bundles = device_bundles(owned, seat.id)
+            self._bundles.update(bundles)
+            grouped = {d.id: key for key, parts in bundles.items() for d in parts}
             for device in sorted(owned, key=lambda d: (d.category != "monitor", d.kind)):
-                parts = self._bundles.get("bundle:" + device.attrs.get("usb", ""))
-                if parts and all(d.seat_id == seat.id for d in parts):
-                    continue
-                title = f"{device.kind}   ·   {device.name}"
-                if device.category == "monitor":
-                    title += f" · {device.attrs.get('card', '?')} / {connector(device)}"
-                label = DeviceLabel(title, device.id)
-                label.setStyleSheet("QLabel { padding: 5px; border-radius: 5px; background: palette(base); } QLabel:hover { background: palette(highlight); color: palette(highlighted-text); }")
-                label.setWordWrap(True)
-                content.addWidget(label)
+                key = grouped.get(device.id)
+                if not key:
+                    content.addWidget(DeviceLabel(device_title(device), device.id))
+                elif device is bundles[key][0]:
+                    self._bundle_row(content, key, bundles[key])
             if not owned:
                 content.addWidget(QLabel("Drop devices here"))
             content.addStretch()
@@ -440,14 +480,23 @@ class SimpleWindow(MainWindow):
         if not changed:
             return
         for d in changed:
+            if d.category == "monitor":
+                original = self._display_moves.setdefault(d.id, d.seat_id)
+                if original == seat_id:
+                    del self._display_moves[d.id]
             d.seat_id = seat_id
         name = changed[0].name if len(changed) == 1 else f"{len(changed)} functions"
         self.status.showMessage(f"Moved {name} to {self.layout.seat(seat_id).name}.", 5000)
         self._touch()
-        if self.live.isChecked():
+        if self.live.isChecked() and self._display_moves and not self.settings.displays.isChecked():
+            self.status.showMessage("Display changes are staged. Use Apply changes to switch seats.", 5000)
+        elif self.live.isChecked() and (self.settings.displays.isChecked() or
+                                        all(d.category != "monitor" for d in changed)):
             self._live_timer.start(900)
 
     def _auto_apply(self):
+        if self._display_moves and not self.settings.displays.isChecked():
+            return
         if self.live.isChecked() and not self._busy and not self._keep and self.plan.ok:
             self._apply_clicked()
 
@@ -474,6 +523,7 @@ class SimpleWindow(MainWindow):
     def _switch_finished(self, _code):
         dialog, self._keep = self._keep, None
         if not dialog.kept and dialog.previous and not safety.pending():
+            self._display_moves.clear()
             self.layout = type(self.layout).from_dict(dialog.previous)
             self._load_devices()
             self._touch()

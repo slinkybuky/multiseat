@@ -160,6 +160,31 @@ class InputTests(unittest.TestCase):
         self.assertEqual(device.id, "input:usb:046d:c52b:RECEIVER-1")
         self.assertIn(str(self.event.resolve()), device.members)
 
+    def test_receiver_interfaces_keep_separate_assignments(self):
+        old = discover_inputs(self.input_root)[0]
+        old.seat_id = "seat1"
+        caps = self.event / "device" / "capabilities"
+        (caps / "key").write_text(bitmap(list(range(2, 30))))
+        (caps / "rel").write_text("")
+        mouse = self.input_root / "event4" / "device"
+        (mouse / "capabilities").mkdir(parents=True)
+        (mouse / "capabilities" / "key").write_text(bitmap([272]))
+        (mouse / "name").write_text("Logitech K400")
+        (mouse / "phys").write_text("usb-0000:00:14.0-1/input1")
+        parts = merge_devices([old], discover_inputs(self.input_root))
+        self.assertEqual({d.kind for d in parts}, {"Keyboard", "Mouse"})
+        self.assertEqual({d.seat_id for d in parts}, {"seat1"})
+        self.assertEqual({d.attrs["sysfs"] for d in parts},
+                         {str(self.event / "device"), str(mouse)})
+        next(d for d in parts if d.kind == "Mouse").seat_id = "seat0"
+        self.event.rename(self.input_root / "offline")
+        partial = merge_devices(parts, discover_inputs(self.input_root))
+        self.assertEqual([(d.kind, d.seat_id) for d in partial if d.connected], [("Mouse", "seat0")])
+        (self.input_root / "offline").rename(self.input_root / "event7")
+        restored = merge_devices(partial, discover_inputs(self.input_root))
+        self.assertEqual({d.kind: d.seat_id for d in restored if d.connected},
+                         {"Mouse": "seat0", "Keyboard": "seat1"})
+
     def test_usb_parent_is_detected(self) -> None:
         parent = usb_parent((self.event / "device").resolve())
         self.assertEqual(parent, self.root.resolve())

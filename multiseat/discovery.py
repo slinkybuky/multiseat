@@ -188,13 +188,8 @@ def usb_parent(device_path: Path) -> Path | None:
 
 
 def discover_inputs(input_root: Path = INPUT_ROOT) -> list[Device]:
-    """Group kernel input interfaces into physical keyboards and pointing devices.
-
-    A single gaming mouse often exposes several ``eventN`` nodes; multiple
-    interfaces of one USB device (or one kernel ``phys`` path) are merged so a
-    seat assignment applies to the whole device.
-    """
-    groups: dict[str, dict[str, Any]] = {}
+    """Keep each independently seatable input node under its physical identity."""
+    groups: dict[str, list[Device]] = {}
     events = [path for path in input_root.glob("event[0-9]*")]
     events.sort(key=lambda path: int(re.search(r"\d+$", path.name).group() or 0))
 
@@ -222,7 +217,6 @@ def discover_inputs(input_root: Path = INPUT_ROOT) -> list[Device]:
             # phys is the *adapter's* address, so group by the device's own
             group_id = f"input:bt:{uniq}"
             label = read_text(device_dir / "name", event_dir.name)
-            path = str(resolved)
             attrs["uniq"] = uniq
         elif parent is not None:
             vendor = read_text(parent / "idVendor").lower()
@@ -240,7 +234,6 @@ def discover_inputs(input_root: Path = INPUT_ROOT) -> list[Device]:
             manufacturer = read_text(parent / "manufacturer")
             if manufacturer and manufacturer.casefold() not in label.casefold():
                 label = f"{manufacturer} {label}"
-            path = str(parent)
             attrs.update({
                 "vid": vendor,
                 "pid": product_id,
@@ -253,43 +246,31 @@ def discover_inputs(input_root: Path = INPUT_ROOT) -> list[Device]:
             phys_base = phys.split("/input", 1)[0] if phys else ""
             group_id = f"input:phys:{phys_base}" if phys_base else f"input:event:{resolved}"
             label = read_text(device_dir / "name", event_dir.name)
-            path = str(resolved)
             attrs["phys"] = phys
 
-        entry = groups.setdefault(group_id, {
-            "name": label,
-            "path": path,
-            "keyboard": False,
-            "mouse": False,
-            "extra": set(),
-            "members": [],
-            "attrs": {},
-        })
-        entry["keyboard"] |= keyboard
-        entry["mouse"] |= mouse
+        kinds = [name for name, on in (("Keyboard", keyboard), ("Mouse", mouse)) if on]
         if extra:
-            entry["extra"].add(extra)
-        entry["members"].append(str(event_dir.resolve()))
-        entry["attrs"].update({key: value for key, value in attrs.items() if value})
+            kinds.append(extra)
+        kind = " + ".join(kinds)
+        event = str(event_dir.resolve())
+        # inputN and eventN change on replug. Prefer the interface and kernel
+        # name, using event order only for otherwise identical siblings.
+        phys = read_text(device_dir / "phys").partition("/input")[2]
+        node_name = read_text(device_dir / "name") or label
+        function = f"{group_id}:function:{phys}:{kind}:{node_name}"
+        siblings = groups.setdefault(group_id, [])
+        index = sum(d.attrs["function"] == function for d in siblings)
+        attrs.update(input_group=group_id, function=function, sysfs=str(resolved), events=event)
+        siblings.append(Device(
+            id=f"{function}:{index}", kind=kind, name=label, path=str(resolved),
+            members=[event], attrs=attrs,
+        ))
 
     found = []
-    for group_id, entry in groups.items():
-        kinds = [name for name, on in (("Keyboard", entry["keyboard"]), ("Mouse", entry["mouse"])) if on]
-        kinds += sorted(entry["extra"] - ({"Other input"} if kinds else set()))
-        attrs = dict(entry["attrs"])
-        attrs["sysfs"] = entry["path"]
-        if entry["members"]:
-            attrs["events"] = " ".join(entry["members"])
-        found.append(Device(
-            id=group_id,
-            kind=" + ".join(kinds),
-            name=entry["name"],
-            path=entry["path"],
-            seat_id="seat0",
-            connected=True,
-            members=list(entry["members"]),
-            attrs=attrs,
-        ))
+    for group_id, parts in groups.items():
+        if len(parts) == 1:
+            parts[0].id = group_id
+        found.extend(parts)
     return found
 
 
@@ -472,10 +453,17 @@ def merge_devices(known: Iterable[Device], discovered: Iterable[Device]) -> list
     device by physical identity are collapsed into it; the rest are kept as
     disconnected so they can be reassigned or removed later.
     """
+    known = list(known)
+    previous = {d.id: d for d in known}
     merged: dict[str, Device] = {}
     for device in discovered:
-        merged[device.id] = Device(
-            id=device.id,
+        identity = device.id
+        group = device.attrs.get("input_group")
+        if group and identity == group and any(d.id.startswith(group + ":function:") for d in known):
+            # Keep the remaining child's assignment during partial hotplug.
+            identity = device.attrs["function"] + ":0"
+        merged[identity] = Device(
+            id=identity,
             kind=device.kind,
             name=device.name,
             path=device.path,
@@ -485,13 +473,25 @@ def merge_devices(known: Iterable[Device], discovered: Iterable[Device]) -> list
             attrs=dict(device.attrs),
         )
 
+    # Migrate saved whole-device assignments to all newly discovered parts.
+    migrated = set()
+    for device in merged.values():
+        group = device.attrs.get("input_group")
+        if group and group != device.id and group in previous:
+            migrated.add(group)
+            if device.id not in previous:
+                device.seat_id = previous[group].seat_id
+
     for old in known:
+        if old.id in migrated:
+            continue
         current = merged.get(old.id)
         if current is not None:
             if old.seat_id and current.seat_id == "seat0":
                 current.seat_id = old.seat_id
             continue
-        match = same_physical(old, merged.values())
+        # Event numbers can be reused by a sibling after hotplug.
+        match = None if old.attrs.get("function") else same_physical(old, merged.values())
         if match is not None:
             if old.seat_id and match.seat_id == "seat0":
                 match.seat_id = old.seat_id

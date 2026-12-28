@@ -145,6 +145,68 @@ class GuiTests(unittest.TestCase):
         self.assertFalse(self.window._cards["seat1"].account.isEnabled())
         self.assertFalse(self.window._cards["seat1"].managed.isEnabled())
 
+    def settings_window(self):
+        from multiseat.gui.simple import SimpleWindow
+        layout = make_layout()
+        window = SimpleWindow(layout=layout, host=make_host(), layout_path=self.root / "settings.json",
+                              discover=lambda: [replace(d) for d in layout.devices], hotplug=False)
+        self.addCleanup(window.close)
+        return window
+
+    def test_live_display_guard_and_preferences(self):
+        window = self.settings_window()
+        settings = window.settings
+        self.assertFalse(settings.displays.isEnabled())
+        settings.live.click()
+        self.assertTrue(settings.displays.isEnabled())
+        window._assign_device("monitor:Living", "seat0")
+        self.assertFalse(window._live_timer.isActive())
+        window._assign_device("input:living", "seat0")
+        self.assertFalse(window._live_timer.isActive())
+        settings.displays.click()
+        window._assign_device("monitor:Living", "seat1")
+        self.assertTrue(window._live_timer.isActive())
+        settings.live.click()
+        self.assertFalse(window._live_timer.isActive())
+        self.assertFalse(settings.displays.isEnabled())
+        settings.preferences.sync()
+        reopened = self.settings_window()
+        self.assertTrue(reopened.settings.displays.isChecked())
+        self.assertFalse(reopened.live.isChecked())
+
+    def test_update_handoff_and_failure(self):
+        from unittest.mock import patch
+        from multiseat import update
+        window = self.settings_window()
+        page = window.settings
+
+        def finish():
+            self.assertTrue(window._pool.waitForDone(3000))
+            self.app.processEvents()
+
+        with patch.object(update, "timer_enabled", return_value=True), \
+             patch.object(update, "latest", return_value={"tag_name": "v999999.0.0"}), \
+             patch.object(update, "check_and_download", return_value=self.root / "installer"), \
+             patch.object(update, "open_installer", side_effect=OSError("denied")) as launch, \
+             patch("multiseat.gui.safety.pending", return_value=None):
+            window.show()
+            page.startup_check()
+            finish()
+            self.assertIn("Update available", window.tabs.tabText(window.tabs.indexOf(page)))
+            window.tabs.setCurrentWidget(page)
+            finish()
+            self.assertTrue(page.automatic.isChecked())
+            page.check.click()
+            finish()
+            self.assertIn("denied", page.status.text())
+            self.assertTrue(window.isVisible())
+            self.assertTrue(page.check.isEnabled())
+            launch.side_effect = None
+            page.check.click()
+            finish()
+            launch.assert_called_with(self.root / "installer")
+            self.assertFalse(window.isVisible())
+
     def test_live_move_and_rollback_popup(self):
         from unittest.mock import patch
         from multiseat.gui import safety
@@ -169,6 +231,33 @@ class GuiTests(unittest.TestCase):
             window._keep._tick()
             self.assertIsNone(window._keep)
             self.assertIn("input:living", [d.id for d in window.layout.devices_for("seat1")])
+
+    def test_same_name_combo_rows(self):
+        from multiseat.gui.simple import SimpleWindow, DeviceLabel
+        layout = make_layout()
+        layout.devices.extend([
+            Device("input:k", "Keyboard", "Combo", attrs={"input_group": "input:k"}),
+            Device("input:m", "Mouse", "Combo", attrs={"input_group": "input:m"}),
+        ])
+        window = SimpleWindow(layout=layout, host=make_host(), layout_path=self.root / "combo.json",
+                              discover=lambda: [replace(d) for d in layout.devices], hotplug=False)
+        self.addCleanup(window.close)
+        window.show()
+        self.app.processEvents()
+        rows = {w.device_id: w for w in window.board.widget().findChildren(DeviceLabel)}
+        parent = rows["bundle:name:combo"]
+        single = rows["input:living"]
+        self.assertEqual(parent.styleSheet(), single.styleSheet())
+        self.assertEqual(parent.height(), single.height())
+        self.assertIsNone(single.arrow)
+        self.assertTrue(parent.arrow.isVisible())
+        self.assertFalse(rows["input:m"].isVisible())
+        parent.arrow.click()
+        self.assertTrue(rows["input:m"].isVisible())
+        self.assertTrue(rows["input:k"].isVisible())
+        self.assertEqual(rows["input:k"].styleSheet(), single.styleSheet())
+        parent.arrow.click()
+        self.assertFalse(rows["input:k"].isVisible())
 
     def test_usb_functions(self):
         from PyQt6.QtWidgets import QPushButton

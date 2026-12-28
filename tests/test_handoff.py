@@ -88,6 +88,21 @@ esac
         self.assertEqual(events[0], ("--action=remove", "old rules"))
         self.assertEqual(events[1], ("--action=add", seats.rules_text(mapping)))
 
+    def test_receiver_split_does_not_claim_siblings(self):
+        layout = make_layout()
+        attrs = dict(input_group="receiver", vid="1234", pid="5678", serial="same",
+                     usb="/sys/devices/receiver")
+        layout.devices = [
+            Device("k", "Keyboard", "Combo", "/sys/devices/receiver/input1", "seat1", attrs=attrs),
+            Device("m", "Mouse", "Combo", "/sys/devices/receiver/input2", "seat0", attrs=attrs),
+        ]
+        rules = seats.rules_text(seats.assignments(layout))
+        self.assertIn("receiver/input1", rules)
+        self.assertNotIn("input2", rules)
+        self.assertNotIn("serial", rules)
+        layout.devices[1].seat_id = "seat1"
+        self.assertIn("serial", seats.rules_text(seats.assignments(layout)))
+
     def test_camera_and_mic_share_path(self):
         layout = make_layout()
         path = "/sys/devices/usb1/1-2"

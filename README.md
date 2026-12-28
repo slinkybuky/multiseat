@@ -141,7 +141,7 @@ multiseat-gui
 The editor is a live view of the layout:
 
 * **Connected** shows each seat and its devices. Drag a device onto another
-  seat, or expand a USB device to drag individual functions.
+  seat, or click the arrow on a device to drag individual functions.
 * **Disconnected** shows unplugged devices and their saved seats. The editor
   watches for hardware changes and refreshes both tabs automatically.
 * Use the seat controls to select a guest desktop or configure extra apps.
@@ -360,10 +360,14 @@ With a dedicated GPU, move all of its outputs together. For independent
 outputs on a shared card, enable DRM leases. Sharing the desktop GPU can
 close the desktop session. Save your work first.
 
-**Apply changes** sends the layout to multiseatd. **Switch on drop** opts
-into applying the entire valid layout after a short pause following a move.
-On **Connected**, drag a device between seats. Expand a USB device to drag
-its functions independently. Split functions appear on their respective seats.
+**Apply changes** sends the layout to multiseatd. Under **Settings → Hot-switching**,
+enable automatic application after a device move. **Include display devices**
+also enables monitor moves. With that option off, a pending monitor move
+keeps the whole layout staged until you apply it or move the monitor back.
+On **Connected**, drag a device between seats. Click the arrow to show
+individual functions, such as a keyboard and mouse on one receiver. Drag the
+parent row to move them together or a child row to move just that function.
+Functions sharing a single Linux input node move together.
 **Disconnected** lists unplugged devices and their last seats. The editor
 refreshes automatically and remembers assignments when devices return.
 Input moves can happen live. Display changes can restart affected sessions.
@@ -403,8 +407,16 @@ guest sessions and delete their temporary accounts.
 
 ### Automatic updates
 
-The standalone graphical installer offers automatic stable updates by default.
-The system timer checks 10–15 minutes after boot and roughly every six hours.
+In **Settings → Updates**, choose **Check for updates** to download a newer
+standalone installer. Multiseat verifies the checksum, opens the installer,
+and closes the editor. The next normal editor launch removes the downloaded
+file from `$XDG_CACHE_HOME/multiseat/updates` (normally under `~/.cache`).
+
+Enable automatic updates in Settings with administrator approval. The choice
+applies system-wide and survives upgrades. It defaults to off for new installs.
+When enabled, the editor checks at startup and flags newer releases in Settings.
+The system timer checks after boot and every six hours, catching up on missed
+checks when the machine starts again.
 If a release is newer, it checks the installer URL and SHA-256 digest supplied
 by GitHub and runs the installer as root with snapshots enabled. This trusts
 the repository's release publishers. The digest is not a separate signature.
@@ -418,9 +430,7 @@ downgrading with an older installer using
 `sudo systemctl disable --now multiseat-update.timer`. To resume, use
 `sudo systemctl enable --now multiseat-update.timer`.
 
-The standalone CLI installer accepts `--auto-updates` and `--no-auto-updates`.
-An explicit `--cli --this-version` defaults to disabling updates. AUR installs
-continue to use the system package manager.
+AUR installs continue to use the system package manager.
 
 ### Dedicated GPU stays busy
 

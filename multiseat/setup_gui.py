@@ -25,13 +25,11 @@ class Installer(QWidget):
         self.title.setWordWrap(True)
         self.snapshot = QCheckBox("Take a system snapshot first (recommended)")
         self.snapshot.setChecked(True)
-        self.updates = QCheckBox("Automatically install stable updates when no extra seats are running")
-        self.updates.setChecked(True)
         self.bar = QProgressBar()
         self.bar.setRange(0, STEPS)
         self.bar.setValue(0)
         self.log = QPlainTextEdit(readOnly=True)
-        for widget in (self.title, self.snapshot, self.updates, self.bar, self.log):
+        for widget in (self.title, self.snapshot, self.bar, self.log):
             page.addWidget(widget)
         row = QHBoxLayout()
         row.addStretch()
@@ -50,13 +48,12 @@ class Installer(QWidget):
 
     def install(self):
         self.running = True
-        for widget in (self.button, self.close_button, self.snapshot, self.updates):
+        for widget in (self.button, self.close_button, self.snapshot):
             widget.setEnabled(False)
         self.log.clear()
         self.bar.setValue(0)
         self.title.setText("Waiting for your password…")
         args = [] if self.snapshot.isChecked() else ["--no-snapshot"]
-        args.append("--auto-updates" if self.updates.isChecked() else "--no-auto-updates")
         self.process.start("pkexec", ["bash", self.script, *args])
 
     def read(self):
@@ -88,7 +85,6 @@ class Installer(QWidget):
         self.button.setText("Try again")
         self.button.setEnabled(True)
         self.snapshot.setEnabled(True)
-        self.updates.setEnabled(True)
 
     def failed_to_start(self, error):
         if error == QProcess.ProcessError.FailedToStart:
@@ -165,7 +161,6 @@ def update_installer(release):
 
 def run(script, *, check_updates=True):
     app = QApplication.instance() or QApplication([])
-    tag = ""
     if check_updates:
         try:
             release = latest()
@@ -179,7 +174,5 @@ def run(script, *, check_updates=True):
         except (OSError, ValueError, KeyError):
             pass  # offline: install this version
     window = Installer(script)
-    if newer(tag, __version__):
-        window.updates.setChecked(False)
     window.show()
     return app.exec()

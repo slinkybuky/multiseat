@@ -1,4 +1,5 @@
 import hashlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,7 +28,9 @@ class AutoUpdateTests(unittest.TestCase):
         self.pacman.return_value.returncode = 1
         self.busy = mock("multiseat.update.busy", return_value=False)
         self.latest = mock("multiseat.update.latest", return_value=self.release)
-        self.get = mock("multiseat.update._get", return_value=b"binary")
+        reply = io.BytesIO(b"binary")
+        reply.headers = {}
+        self.get = mock("multiseat.update.urllib.request.urlopen", return_value=reply)
         self.install = mock("multiseat.update.subprocess.call", return_value=0)
         real_open = open
         def local(path, *args, **kw):

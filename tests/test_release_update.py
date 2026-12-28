@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 import hashlib
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from multiseat import update
 
@@ -16,7 +16,10 @@ class ReleaseTests(unittest.TestCase):
         if legacy:
             assets.append(dict(name="SHA256SUMS", browser_download_url="sums"))
             data["sums"] = (self.digest + "  multiseat-setup\n").encode()
-        with patch.object(update, "_get", side_effect=data.__getitem__), \
+        reply = io.BytesIO(data["setup"])
+        reply.headers = {}
+        with patch.object(update.urllib.request, "urlopen", return_value=reply), \
+                patch.object(update, "_get", side_effect=data.__getitem__), \
                 patch.object(update.subprocess, "call", return_value=0) as run:
             result = update.run_release({"assets": assets}, "--this-version")
             self.assertEqual(run.called, result == 0)
@@ -86,3 +89,56 @@ class ReplacementTests(unittest.TestCase):
             self.assertEqual(setup_gui.update_installer(self.release), 0)
             launch.assert_called_once_with(str(self.path), "--this-version")
         self.assertEqual(self.path.read_bytes(), self.data)
+
+
+class AppUpdateTests(unittest.TestCase):
+    def test_manual_download_launch_and_cleanup(self):
+        data = b"test installer"
+        release = {"tag_name": "v2.0.0", "assets": [{
+            "name": update.NAME, "browser_download_url": "setup",
+            "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+        }]}
+        reply = io.BytesIO(data)
+        reply.headers = {"Content-Length": str(len(data))}
+        progress = []
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(update, "cache_home", return_value=Path(folder)), \
+                patch.object(update, "__version__", "1.0.0"), \
+                patch.object(update, "latest", return_value=release), \
+                patch.object(update.subprocess, "run", return_value=Mock(returncode=1)), \
+                patch.object(update.urllib.request, "urlopen", return_value=reply), \
+                patch.object(update.subprocess, "Popen") as launch:
+            path = update.check_and_download(lambda done, total: progress.append((done, total)))
+            self.assertEqual(path, Path(folder) / "multiseat/updates/multiseat-setup")
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(progress[-1], (len(data), len(data)))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+            update.open_installer(path)
+            self.assertEqual(launch.call_args.args[0], [str(path), "--this-version"])
+            self.assertTrue(launch.call_args.kwargs["start_new_session"])
+            self.assertEqual(launch.call_args.kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"], "1")
+            other = path.with_name("other")
+            other.touch()
+            update.cleanup_installer()
+            update.cleanup_installer()
+            self.assertFalse(path.exists())
+            self.assertTrue(other.exists())
+
+    def test_no_update_skips_download(self):
+        with patch.object(update, "latest", return_value={"tag_name": update.__version__}), \
+                patch.object(update, "download") as download:
+            self.assertIsNone(update.check_and_download())
+            download.assert_not_called()
+
+    def test_timer_control(self):
+        with patch.object(update.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            for enabled, action in [(True, "enable"), (False, "disable")]:
+                run.return_value.stdout = action + "d\n"
+                self.assertEqual(update.set_timer(enabled), enabled)
+                self.assertEqual(run.call_args_list[-2].args[0],
+                                 ["pkexec", "/usr/bin/systemctl", action, "--now", update.TIMER])
+            run.return_value.returncode = 126
+            run.return_value.stderr = ""
+            with self.assertRaises(RuntimeError):
+                update.set_timer(True)

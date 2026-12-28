@@ -1238,6 +1238,12 @@ def main(argv: list[str] | None = None) -> int:
             safety.KeepDialog().exec()
         return 0
 
+    from ..update import cleanup_installer
+    try:
+        cleanup_installer()
+    except OSError as error:
+        print(f"Could not remove cached installer: {error}", file=sys.stderr)
+
     if args.advanced:
         window = MainWindow(layout_path=args.layout, hotplug=not args.no_hotplug)
         safety.attach(window)
@@ -1246,6 +1252,7 @@ def main(argv: list[str] | None = None) -> int:
         from .simple import SimpleWindow
 
         window = SimpleWindow(layout_path=args.layout, hotplug=not args.no_hotplug)
+        window.settings.startup_check()
     window.show()
     return app.exec()
 

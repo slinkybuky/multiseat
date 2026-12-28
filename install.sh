@@ -5,12 +5,10 @@ SRC=$(cd "$(dirname "$0")" && pwd); OPT=/opt/multiseat; STACK=$OPT/stack
 die() { echo "ERROR: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "run with sudo"
 USER_=${SUDO_USER:-}; [[ -n $USER_ || -z ${PKEXEC_UID:-} ]] || USER_=$(id -nu "$PKEXEC_UID")
-AUTO=0; UPDATES=keep; SNAPSHOT=1
+AUTO=0; SNAPSHOT=1
 for arg in "$@"; do
   case "$arg" in
     --automatic) AUTO=1 ;;
-    --auto-updates) UPDATES=yes ;;
-    --no-auto-updates) UPDATES=no ;;
     --no-snapshot) SNAPSHOT=0 ;;
     *) die "unknown option $arg" ;;
   esac
@@ -95,6 +93,7 @@ if [[ -f $SRC/app.tar.gz ]]; then
   cat > /etc/systemd/system/multiseat-update.service <<'UNIT'
 [Unit]
 Description=Install stable Multiseat updates while seats are idle
+Wants=network-online.target
 After=network-online.target
 ConditionPathExists=/var/lib/multiseat/install/standalone
 [Service]
@@ -107,15 +106,16 @@ UNIT
 Description=Check for Multiseat updates
 [Timer]
 OnBootSec=10min
-OnUnitActiveSec=6h
+OnCalendar=*-*-* 00,06,12,18:00:00
+Persistent=true
 RandomizedDelaySec=5min
 [Install]
 WantedBy=timers.target
 UNIT
   systemctl daemon-reload
-  case "$UPDATES" in
-    yes) systemctl enable --now multiseat-update.timer ;;
-    no) systemctl disable --now multiseat-update.timer ;;
-  esac
+  # Preserve the system-wide choice made in the manager.
+  if systemctl is-enabled --quiet multiseat-update.timer; then
+    systemctl start multiseat-update.timer
+  fi
 fi
 echo "Installed."
