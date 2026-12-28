@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import urllib.request
 
@@ -30,15 +31,51 @@ def newer(tag, current):
         return False
 
 
-def run_release(release, *args):
-    """Download a release's installer, check it, and run it."""
-    assets = {a["name"]: a["browser_download_url"] for a in release["assets"]}
-    data = _get(assets[NAME])
-    asset = next(a for a in release["assets"] if a["name"] == NAME)
+def _digest(asset, assets):
     digest = asset.get("digest")
     if not digest and "SHA256SUMS" in assets:
-        sums = dict(reversed(line.split()) for line in _get(assets["SHA256SUMS"]).decode().splitlines())
+        sums = dict(reversed(line.split()) for line in _get(assets["SHA256SUMS"]["browser_download_url"]).decode().splitlines())
         digest = "sha256:" + sums.get(NAME, "")
+    return digest
+
+
+def replace_installer(release, progress=None):
+    """Stage beside the running executable so replacement is atomic on Linux."""
+    if not getattr(sys, "frozen", False):
+        raise RuntimeError("Only a compiled installer can replace itself.")
+    path = os.path.realpath(sys.executable)
+    assets = {a["name"]: a for a in release["assets"]}
+    asset = assets[NAME]
+    expected = _digest(asset, assets)
+    checksum = hashlib.sha256()
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as folder:
+        staged = os.path.join(folder, NAME)
+        with urllib.request.urlopen(asset["browser_download_url"], timeout=60) as reply, open(staged, "wb") as out:
+            total = int(reply.headers.get("Content-Length") or asset.get("size") or 0)
+            while chunk := reply.read(256 * 1024):
+                out.write(chunk)
+                checksum.update(chunk)
+                if progress:
+                    progress(out.tell(), total)
+        if expected != "sha256:" + checksum.hexdigest():
+            raise ValueError("Installer checksum mismatch. The original installer was kept.")
+        os.chmod(staged, os.stat(path).st_mode & 0o777)
+        os.replace(staged, path)
+    return path
+
+
+def launch(path, *args):
+    env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return subprocess.call([path, *args], env=env)
+
+
+def run_release(release, *args):
+    """Download a release's installer, check it, and run it."""
+    assets = {a["name"]: a for a in release["assets"]}
+    asset = assets[NAME]
+    data = _get(asset["browser_download_url"])
+    digest = _digest(asset, assets)
     if digest != "sha256:" + hashlib.sha256(data).hexdigest():
         print("Checksum mismatch, not installing.")
         return 1
@@ -47,12 +84,10 @@ def run_release(release, *args):
         with open(path, "wb") as out:
             out.write(data)
         os.chmod(path, 0o755)
-        env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
-        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
         if "--automatic" in args and busy():
             print("Update deferred: system became busy during download.")
             return 0
-        return subprocess.call([path, *args], env=env)
+        return launch(path, *args)
 
 
 def offer(args):
@@ -67,7 +102,13 @@ def offer(args):
             return None
     except (OSError, ValueError, KeyError, EOFError):
         return None  # offline or non-interactive
-    return run_release(release, "--this-version", *args)
+    if not getattr(sys, "frozen", False):
+        return run_release(release, "--this-version", *args)
+    try:
+        return launch(replace_installer(release), "--cli", "--this-version", *args)
+    except (OSError, ValueError, KeyError) as error:
+        print(f"Installer update failed: {error}")
+        return 1
 
 
 def main():

@@ -1,14 +1,14 @@
 """Graphical front end of the installer: options, live progress, clear result."""
 import os
 import re
-import subprocess
+import sys
 
-from PyQt6.QtCore import QProcess
-from PyQt6.QtWidgets import (QApplication, QCheckBox, QHBoxLayout, QLabel, QMessageBox,
+from PyQt6.QtCore import QProcess, QThread, pyqtSignal
+from PyQt6.QtWidgets import (QApplication, QDialog, QCheckBox, QHBoxLayout, QLabel, QMessageBox,
                              QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
 from . import __version__
-from .update import latest, newer, run_release
+from .update import latest, launch, newer, replace_installer, run_release
 
 STEP = re.compile(r"^::step (\d+) (.+)$")
 STEPS = 5
@@ -102,6 +102,67 @@ class Installer(QWidget):
             event.accept()
 
 
+class Download(QThread):
+    progress = pyqtSignal(object, object)
+
+    def __init__(self, release):
+        super().__init__()
+        self.release = release
+        self.error = None
+
+    def run(self):
+        try:
+            self.path = replace_installer(self.release, self.progress.emit)
+        except Exception as error:
+            self.error = error
+
+
+class DownloadDialog(QDialog):
+    def __init__(self, release):
+        super().__init__()
+        self.setWindowTitle("Updating Multiseat Setup")
+        self.setMinimumWidth(400)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(f"Downloading Multiseat Setup {release['tag_name']}…"))
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 0)
+        self.amount = QLabel("Connecting…")
+        layout.addWidget(self.bar)
+        layout.addWidget(self.amount)
+        self.worker = Download(release)
+        self.worker.progress.connect(self.show_progress)
+        self.worker.finished.connect(self.accept)
+
+    def reject(self):
+        if not self.worker.isRunning():
+            super().reject()
+
+    def show_progress(self, received, total):
+        text = f"{received / 2**20:.1f} MiB"
+        if total:
+            self.bar.setRange(0, 100)
+            self.bar.setValue(min(100, received * 100 // total))
+            text += f" of {total / 2**20:.1f} MiB"
+        self.amount.setText(text)
+
+
+def update_installer(release):
+    if not getattr(sys, "frozen", False):
+        return run_release(release, "--this-version")
+    dialog = DownloadDialog(release)
+    dialog.worker.start()
+    dialog.exec()
+    dialog.worker.wait()
+    if dialog.worker.error is not None:
+        QMessageBox.critical(None, "Installer update failed", str(dialog.worker.error))
+        return 1
+    try:
+        return launch(dialog.worker.path, "--this-version")
+    except OSError as error:
+        QMessageBox.critical(None, "Could not open updated installer", str(error))
+        return 1
+
+
 def run(script, *, check_updates=True):
     app = QApplication.instance() or QApplication([])
     tag = ""
@@ -114,8 +175,8 @@ def run(script, *, check_updates=True):
                 f"This installer is {__version__}. Install {tag} instead?",
                 defaultButton=QMessageBox.StandardButton.No,
             ) == QMessageBox.StandardButton.Yes:
-                return run_release(release, "--this-version")
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+                return update_installer(release)
+        except (OSError, ValueError, KeyError):
             pass  # offline: install this version
     window = Installer(script)
     if newer(tag, __version__):
