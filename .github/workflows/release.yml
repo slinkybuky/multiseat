@@ -75,7 +75,9 @@ jobs:
           fi
           digest=$(sha256sum dist/multiseat-setup | cut -d' ' -f1)
           notes=$(printf 'Download **multiseat-setup** and run:\n\n```sh\nchmod +x multiseat-setup\n./multiseat-setup\n```\n\nSHA-256: `%s`' "$digest")
-          gh release create "$tag" dist/multiseat-setup --target "$SHA" --generate-notes --notes "$notes"
+          assets=(dist/multiseat-setup)
+          if [[ -s dist/multiseat-linux-source.tar.gz ]]; then assets+=(dist/multiseat-linux-source.tar.gz); fi
+          gh release create "$tag" "${assets[@]}" --target "$SHA" --generate-notes --notes "$notes"
       - name: Publish to the AUR
         env:
           AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}

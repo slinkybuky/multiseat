@@ -91,6 +91,16 @@ def cleanup_installer():
         path.unlink(missing_ok=True)
 
 
+def package_managed():
+    """Only allow automatic replacement of a known standalone installation."""
+    try:
+        owner = subprocess.run(["pacman", "-Qo", "/opt/multiseat/uninstall.sh"],
+                               capture_output=True, timeout=15)
+    except FileNotFoundError:
+        return not Path("/var/lib/multiseat/install/standalone").is_file()
+    return owner.returncode != 1
+
+
 def check_and_download(progress=None):
     """Interactive update for standalone installations only."""
     release = latest()
@@ -98,9 +108,7 @@ def check_and_download(progress=None):
     if not newer(tag, __version__):
         return None
     if Path("/opt/multiseat/uninstall.sh").exists():
-        owner = subprocess.run(["pacman", "-Qo", "/opt/multiseat/uninstall.sh"],
-                               capture_output=True, timeout=15)
-        if owner.returncode != 1:
+        if package_managed():
             raise RuntimeError(f"{tag} is available. Use your package manager to update Multiseat.")
     path = installer_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -174,8 +182,8 @@ def offer(args):
 
 
 def main():
-    if subprocess.run(["pacman", "-Qo", "/opt/multiseat/uninstall.sh"], capture_output=True).returncode == 0:
-        print("Installed from a package: update it with your AUR helper.")
+    if package_managed():
+        print("Use the original installation method to update Multiseat.")
         return 1
     release = latest()
     if not newer(release["tag_name"], __version__):
@@ -206,9 +214,7 @@ def automatic():
         print("Automatic updates run through multiseat-update.timer.")
         return 1
     # Never overwrite a package-managed installation.
-    owner = subprocess.run(["pacman", "-Qo", "/opt/multiseat/uninstall.sh"],
-                           capture_output=True, timeout=15)
-    if owner.returncode != 1:
+    if package_managed():
         print("Skipping update: package ownership is managed or unknown.")
         return 0
     if busy():

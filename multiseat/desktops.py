@@ -9,7 +9,7 @@ DESKTOPS = {
     "niri": (("niri", "--session"), "niri", "niri"),
 }
 BASIC = ("labwc", "sway", "weston", "cage")
-ALIASES = {"kde": "plasma", "kde-plasma": "plasma", "plasmawayland": "plasma",
+ALIASES = {"plasma-multiseat": "plasma", "kde": "plasma", "kde-plasma": "plasma", "plasmawayland": "plasma",
            "plasma-wayland": "plasma", "gnome-wayland": "gnome"}
 GUEST_CONFIG = "/run/multiseat/guest-config"
 PLASMA_POLICY = {

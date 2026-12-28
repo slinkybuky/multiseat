@@ -101,11 +101,27 @@ def _desktop_pid(account, compositor, node, proc=Path("/proc")):
     return ""
 
 
+def _plasma_ready(account, proc=Path("/proc")):
+    """Native guests have their own account. KWin alone can show a stalled splash."""
+    try:
+        uid = pwd.getpwnam(account).pw_uid
+    except KeyError:
+        return False
+    names = set()
+    for entry in proc.iterdir():
+        try:
+            if entry.name.isdigit() and entry.stat().st_uid == uid:
+                names.add((entry / "comm").read_text().strip())
+        except OSError:
+            continue
+    return "plasmashell" in names and "ksplashqml" not in names
+
+
 def _check_displays(plan, started, since=None):
     """Wait for the actual compositor, not just systemd-run's exit status."""
     from .seats import drm_owner
     targets = [s for s in plan.seats.values() if s.managed and
-               (s.unit in started or s.mode in ("per_card", "shared"))]
+               (s.unit in started or s.mode in ("per_card", "shared", "native"))]
     if not targets:
         return []
     since = time.time() if since is None else since
@@ -125,6 +141,8 @@ def _check_displays(plan, started, since=None):
                 stable.pop(seat.unit, None)
                 errors.append(f"{seat.name} is not running. {hint}")
                 continue
+            if seat.mode == "native" and not _running(f"{seat.unit}-display"):
+                return [f"{seat.name}: Plasma lease ended. See journalctl -b -u {seat.unit}-display"]
             if seat.mode == "shared":
                 if not _running(f"{seat.unit}-display"):
                     return [f"{seat.name}: shared display disconnected. See journalctl -b -u {seat.unit}-display"]
@@ -145,6 +163,10 @@ def _check_displays(plan, started, since=None):
                     pid = ""
             if not pid:
                 errors.append(f"{seat.name} has not opened {node}. {hint}")
+                stable.pop(seat.unit, None)
+                continue
+            if seat.mode == "native" and seat.unit in started and not _plasma_ready(seat.account):
+                errors.append(f"{seat.name} is waiting for Plasma Workspace to finish startup. {hint}")
                 stable.pop(seat.unit, None)
                 continue
             for connector in seat.connectors:
@@ -235,6 +257,8 @@ def execute(verb: str, payload: dict[str, Any], *, dry_run: bool = False) -> dic
             if seat and seat.managed:
                 if not _running(seat.unit):
                     del state["seats"][sid]
+                elif seat.mode == "native" and not _running(f"{seat.unit}-display"):
+                    del state["seats"][sid]
                 elif seat.mode == "shared" and not _running(f"{seat.unit}-display"):
                     state["seats"][sid]["connectors"] = []
     filtered = plan if verb in ("boot", "teardown") else filter_plan(plan, state)
@@ -252,6 +276,11 @@ def execute(verb: str, payload: dict[str, Any], *, dry_run: bool = False) -> dic
             # Probe as the desktop user before moving input or stopping
             # anything. The helper checks protocol support without mapping.
             for action in filtered.actions:
+                if action.data.get("native_display"):
+                    helper, _, *args = action.data["argv"]
+                    probe = subprocess.run([helper, "--probe", *args], capture_output=True, text=True, timeout=8)
+                    if probe.returncode:
+                        return _result(False, errors=[probe.stderr.strip() or "Log in to Plasma (Multiseat) first."])
                 if action.data.get("shared_display"):
                     helper, main, guest, reserved, connector = action.data["argv"]
                     probe = subprocess.run([helper, "--probe", main, reserved, connector],

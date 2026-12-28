@@ -56,6 +56,7 @@ jobs:
       - name: Compile installer and package
         run: |
           ./build.sh
+          bash packaging/portable.sh
           test "$(dist/multiseat-setup --version)" = "$VERSION"
           bash packaging/pack.sh "$VERSION" "$GITHUB_REPOSITORY"
           printf '%s\n' "$VERSION" > dist/VERSION
@@ -67,6 +68,7 @@ jobs:
           compression-level: 0
           path: |
             dist/multiseat-setup
+            dist/multiseat-linux-source.tar.gz
             dist/VERSION
             dist/PKGBUILD
             dist/multiseat.install

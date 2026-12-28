@@ -210,6 +210,8 @@ def effective_mode(seat: Seat, default_mode: str) -> str:
 
 
 def choose_compositor(seat: Seat, host: Host, mode: str, hint: str = "") -> str | None:
+    if mode == "native":
+        return "plasma" if host.tools.get("plasma") else None
     if mode == "shared":
         return "labwc" if host.tools.get("labwc") else None
     if seat.compositor != "auto":
@@ -296,9 +298,11 @@ def build_plan(
 
     default_mode = plan.mode
     seat_modes = {seat.id: effective_mode(seat, default_mode) for seat in enabled}
+    if desktop_key(host.desktop or layout.desktop_hint) == "plasma":
+        seat_modes = {sid: "native" if mode == "shared" else mode for sid, mode in seat_modes.items()}
     managed_modes = {seat_modes[seat.id] for seat in enabled if seat.managed}
-    if managed_modes == {"shared"}:
-        plan.mode = "shared"
+    if managed_modes in ({"shared"}, {"native"}):
+        plan.mode = next(iter(managed_modes))
     elif len(managed_modes) > 1:
         plan.mode = "mixed"
 
@@ -318,10 +322,16 @@ def build_plan(
             by_seat[device.seat_id].append(device)
 
     # ------------------------------------------------------------ allocation
-    reserved = primary_card(host) if any(not seat.managed for seat in enabled) else None
-    used_cards: set[str] = set()  # desktop + one-GPU-per-seat seats
-    if reserved is not None:
-        used_cards.add(reserved.node)
+    # A firmware boot GPU need not drive the active desktop. Protect all
+    # outputs retained by unmanaged seats, including multi-card desktops.
+    desktops = [seat for seat in enabled if not seat.managed]
+    used_cards = {d.attrs["card"] for seat in desktops for d in by_seat[seat.id]
+                  if d.connected and d.category == "monitor" and host.card(d.attrs.get("card", ""))}
+    reserved = None
+    if desktops:
+        reserved = next((c for c in host.cards if c.node in used_cards), None) or primary_card(host)
+        if reserved:
+            used_cards.add(reserved.node)
     lease_cards: set[str] = set()  # drm-lease-manager must be the sole DRM master here
     lease_connectors: dict[str, set[str]] = {}
     lease_groups: dict[str, dict[str, list[str]]] = {}  # card -> lease name -> connectors
@@ -401,13 +411,16 @@ def build_plan(
             ))
         wanted = sorted(monitor_cards)[0] if monitor_cards else ""
 
-        if seat_mode == "shared":
+        if seat_mode in ("shared", "native"):
             main = layout.seat("seat0")
             if not main or main.managed or not main.enabled or seat.is_main() or not main_outputs:
                 issues.append(Issue("error", "Keep a monitor on the running main desktop.", seat.id))
             if main and not main.account_name:
                 issues.append(Issue("error", "The main desktop needs a login account.", seat.id))
-            if not host.tools.get("multiseat-display"):
+            if seat_mode == "native" and not host.tools.get("native-kwin"):
+                issues.append(Issue("error", "Native Plasma sharing requires the Multiseat KWin 6.8.0–6.8.4 integration. "
+                                    "Install it and log in to Plasma (Multiseat).", seat.id))
+            if seat_mode == "shared" and not host.tools.get("multiseat-display"):
                 issues.append(Issue("error", "Install the updated Multiseat display helper before sharing.", seat.id))
             if len(monitors) != 1 or not wanted:
                 issues.append(Issue("error", "Choose one monitor for each shared guest.", seat.id))
@@ -544,6 +557,8 @@ def build_plan(
             env["WLR_DRM_DEVICES"] = f"/dev/dri/{card}" if card else ""
 
         argv = compositor_argv(compositor, seat_mode, seat, card, env.get("DRM_LEASE", ""))
+        if seat_mode == "native":
+            argv = ["/opt/multiseat/native/session", seat.id, card]
         apps = parse_apps(seat)
         if seat_mode == "shared" and not apps:
             # An unconfigured Labwc desktop otherwise starts as a blank screen.
@@ -682,8 +697,20 @@ def build_plan(
             ))
 
         if seat_plan.argv and seat_plan.compositor != "none":
+            if (seat_plan.mode == "native" and seat_plan.connectors and layout.seat("seat0")
+                    and host.tools.get("native-kwin")):
+                unit = f"{seat_plan.unit}-display"
+                output = seat_plan.connectors[0].removeprefix(f"{seat_plan.card}-")
+                plan.actions.append(Action(
+                    key=f"unit:{unit}", kind="start_unit", scope=seat_id,
+                    summary=f"Lease {output} from the running Plasma session",
+                    data={"unit": unit, "user": "root", "native_display": True,
+                          "argv": [host.tools["native-kwin"], "--serve", layout.seat("seat0").account_name,
+                                   seat_plan.account, seat_id, seat_plan.card, next(iter(main_outputs), ""), output],
+                          "part_of": seat_plan.unit},
+                ))
             compositor_env = dict(seat_plan.env)
-            activate = seat_id != "seat0" and seat_plan.mode in ("per_card", "shared")
+            activate = seat_id != "seat0" and seat_plan.mode in ("per_card", "shared", "native")
             if activate:
                 compositor_env["LIBSEAT_BACKEND"] = "logind"
                 if seat_plan.compositor in DESKTOPS:
@@ -708,10 +735,12 @@ def build_plan(
                     "user": seat_plan.account,
                     "env": compositor_env,
                     "activate_session": activate,
-                    "restart": "no" if seat_plan.mode == "shared" else "always",
+                    "restart": "no" if seat_plan.mode in ("shared", "native") else "always",
                     "restart_flag": True,
                 },
             ))
+            if seat_plan.mode == "native":
+                plan.actions[-1].data["after"] = f"{seat_plan.unit}-display"
             if seat_plan.mode == "shared" and seat_plan.connectors and layout.seat("seat0"):
                 unit = f"{seat_plan.unit}-display"
                 output = seat_plan.connectors[0].removeprefix(f"{seat_plan.card}-")

@@ -378,6 +378,10 @@ def detect(
     for name, (argv, _, _) in DESKTOPS.items():
         tools[name] = which(argv[0])
 
+    broker = "/opt/multiseat/native/broker"
+    if os.access(broker, os.X_OK):
+        tools["native-kwin"] = broker
+
     desktop = ""
     if tools["loginctl"]:
         try:

@@ -110,12 +110,13 @@ def _disarm():
 def _prompt(layout):
     """Open the keep/revert window on the replaced desktop."""
     from .handoff import WAIT_FOR_DISPLAY
+    from .backend import compatible_command
     # Use the compositor's session instead of opening another PAM login on seat0.
-    subprocess.run(["systemd-run", "--collect", "--expand-environment=no",
+    subprocess.run(compatible_command(["systemd-run", "--collect", "--expand-environment=no",
                     f"--setenv=PYTHONPATH={Path(__file__).resolve().parent.parent}",
                     f"--uid={layout.seat('seat0').account_name}", "--setenv=XDG_SEAT=seat0",
-                    "/bin/sh", "-c", WAIT_FOR_DISPLAY, "multiseat-confirm",
-                    *command("multiseat.gui.app", "--confirm-only")], check=False)
+                    "--", "/bin/sh", "-c", WAIT_FOR_DISPLAY, "multiseat-confirm",
+                    *command("multiseat.gui.app", "--confirm-only")]), check=False)
 
 
 def revert():

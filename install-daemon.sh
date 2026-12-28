@@ -20,8 +20,19 @@ if [ -f app.tar.gz ]; then  # compiled build
   ln -sf $BIN /usr/local/bin/multiseat-gui
   RUN="$BIN daemon"; GUI="$BIN gui"
 else
-  cp -r multiseat multiseat_gui.py /opt/multiseat/
-  RUN="/usr/bin/python3 -m multiseat.daemon"; GUI="python3 /opt/multiseat/multiseat_gui.py"
+  cp -r multiseat multiseat_gui.py multiseat_main.py /opt/multiseat/
+  # Replace symlinks from a compiled install without writing through them.
+  rm -f /usr/local/bin/multiseat /usr/local/bin/multiseat-gui
+  cat > /usr/local/bin/multiseat <<'LAUNCHER'
+#!/bin/sh
+exec /usr/bin/python3 /opt/multiseat/multiseat_main.py "$@"
+LAUNCHER
+  cat > /usr/local/bin/multiseat-gui <<'LAUNCHER'
+#!/bin/sh
+exec /usr/bin/python3 /opt/multiseat/multiseat_gui.py "$@"
+LAUNCHER
+  chmod 755 /usr/local/bin/multiseat /usr/local/bin/multiseat-gui
+  RUN="/usr/bin/python3 -m multiseat.daemon"; GUI="/usr/bin/python3 /opt/multiseat/multiseat_gui.py"
 fi
 cat > /usr/share/applications/multiseat.desktop <<UNIT
 [Desktop Entry]

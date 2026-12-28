@@ -1,5 +1,8 @@
 """The main desktop retains GPU ownership through every shared-seat change."""
 import unittest
+import tempfile
+import getpass
+from pathlib import Path
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -23,6 +26,68 @@ class SharedTests(unittest.TestCase):
 
     def plan(self):
         return build_plan(self.layout, self.host, user_exists=lambda _: True)
+
+    def test_wait_for_guest_shell_and_removal_of_splash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            shell, splash = proc / "12", proc / "13"
+            shell.mkdir()
+            splash.mkdir()
+            account = getpass.getuser()
+            (shell / "comm").write_text("kwin_wayland")
+            self.assertFalse(agent._plasma_ready(account, proc))
+            (shell / "comm").write_text("plasmashell")
+            (splash / "comm").write_text("ksplashqml")
+            self.assertFalse(agent._plasma_ready(account, proc))
+            (splash / "comm").unlink()
+            self.assertTrue(agent._plasma_ready(account, proc))
+
+    def native(self):
+        self.host.desktop = "plasma-multiseat"
+        self.host.tools.update(plasma="/usr/bin/startplasma-wayland",
+                               **{"native-kwin": "/opt/multiseat/native/broker"})
+        self.host.tools.pop("multiseat-display")
+
+    def test_native_plasma_uses_a_connector_and_never_a_window(self):
+        self.native()
+        plan = self.plan()
+        self.assertTrue(plan.ok, plan.errors)
+        guest = plan.seats["seat1"]
+        self.assertEqual(guest.mode, "native")
+        self.assertEqual(guest.compositor, "plasma")
+        self.assertEqual(guest.argv, ["/opt/multiseat/native/session", "seat1", "card1"])
+        self.assertFalse(guest.apps)
+        self.assertNotIn("WLR_BACKENDS", guest.env)
+        self.assertFalse(plan.seats["seat0"].managed)
+        self.assertNotIn("drm", seats.rules_text(seats.assignments(self.layout)))
+        units = [a for a in plan.actions if a.kind == "start_unit"]
+        broker, session = units
+        self.assertTrue(broker.data["native_display"])
+        self.assertEqual(broker.data["argv"][-3:], ["card1", "DP-3", "HDMI-A-1"])
+        self.assertEqual(session.data["after"], broker.data["unit"])
+        self.assertEqual(session.data["env"]["MULTISEAT_GUEST_DESKTOP"], "plasma")
+        self.assertFalse(filter_plan(plan, state_from_plan(plan)).units())
+
+    def test_missing_native_build_does_not_launch_labwc(self):
+        self.native()
+        del self.host.tools["native-kwin"]
+        plan = self.plan()
+        self.assertFalse(plan.ok)
+        self.assertFalse(any(a.data.get("shared_display") for a in plan.actions))
+
+    def test_native_probe_failure_does_not_switch_input_or_start_guest(self):
+        self.native()
+        with patch.object(agent, "detect", return_value=self.host), \
+             patch.object(agent.os, "geteuid", return_value=0), \
+             patch.object(agent.AppliedState, "load", return_value=agent.AppliedState()), \
+             patch.object(agent.subprocess, "run") as run, patch.object(seats, "sync") as sync:
+            run.return_value.returncode = 1
+            run.return_value.stderr = "Choose Plasma (Multiseat)"
+            result = agent.execute("apply", {"layout": self.layout.to_dict()})
+        self.assertFalse(result["ok"])
+        self.assertIn("Plasma (Multiseat)", result["errors"][0])
+        sync.assert_not_called()
+        self.assertEqual(run.call_args.args[0][:2], ["/opt/multiseat/native/broker", "--probe"])
 
     def test_main_gpu_is_not_reassigned(self):
         plan = self.plan()

@@ -66,7 +66,7 @@ def _systemd_run(data: dict[str, Any]) -> list[str]:
                 if not tty.startswith("tty") or not number.isdigit() or not 1 <= int(number) <= 63:
                     raise RuntimeError("Cannot identify the active virtual terminal for seat0")
                 argv.extend([f"--property=TTYPath=/dev/{tty}", f"--setenv=XDG_VTNR={number}"])
-    if data.get("shared_display"):
+    if data.get("shared_display") or data.get("native_display"):
         # Do not report success until the host compositor presents a frame.
         argv.extend(["--property=Type=notify", "--property=TimeoutStartSec=12s",
                      "--property=TimeoutStopSec=2s", "--property=NoNewPrivileges=yes"])
@@ -243,8 +243,22 @@ class AppliedState:
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 
 
+def compatible_command(argv: list[str]) -> list[str]:
+    """Older systemd-run always expands dollars in the command arguments."""
+    option = "--expand-environment=no"
+    if not argv or argv[0] != "systemd-run" or option not in argv:
+        return argv
+    help_text = subprocess.check_output(["systemd-run", "--help"], text=True, timeout=5)
+    if "--expand-environment" in help_text:
+        return argv
+    split = argv.index("--")
+    return [arg for arg in argv[:split] if arg != option] + ["--"] + [
+        arg.replace("$", "$$") for arg in argv[split + 1:]
+    ]
+
+
 def _default_runner(argv: list[str]) -> "subprocess.CompletedProcess[str]":
-    return subprocess.run(argv, capture_output=True, text=True, timeout=120, check=False)
+    return subprocess.run(compatible_command(argv), capture_output=True, text=True, timeout=120, check=False)
 
 
 class Executor:
@@ -298,6 +312,7 @@ class Executor:
             # The daemon rolls back a failed apply. Don't spend a separate
             # timeout on each seat when a shared prerequisite has failed.
             if not self.result.ok and (action.data.get("lease_sockets") or action.data.get("shared_display")
+                                       or action.data.get("native_display")
                                        or action.kind == "grant_lease"
                                        or (action.kind == "write_file" and action.scope == "host")):
                 break
@@ -466,6 +481,8 @@ class Executor:
         argv = action_commands(action, self.host)[0]
         if not self._run(argv):
             self.result.add(f"hint: journalctl -u {unit} -b")
+            if action.data.get("native_display"):
+                raise RuntimeError(f"Plasma could not lease {action.data['argv'][-1]}. See journalctl -b -u {unit}.")
             if action.data.get("shared_display"):
                 raise RuntimeError(f"Could not show the guest on {action.data['argv'][-1]}. "
                                    "Check that the output is enabled on the main Wayland desktop "

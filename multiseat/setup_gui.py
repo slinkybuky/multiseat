@@ -73,8 +73,12 @@ class Installer(QWidget):
         self.close_button.setEnabled(True)
         if code == 0:
             self.bar.setValue(STEPS)
-            self.title.setText("Multiseat is installed. Log out and back in, "
-                               "then open Multiseat from your app menu.")
+            if os.path.isfile("/usr/share/wayland-sessions/plasma-multiseat.desktop"):
+                self.title.setText("For native monitor sharing, log out and choose Plasma (Multiseat) "
+                                   "at login. Regular Plasma remains available.")
+            else:
+                self.title.setText("Multiseat is installed. Log out and back in, "
+                                   "then open Multiseat from your app menu.")
             self.button.hide()
             return
         if code in (126, 127) and self.bar.value() == 0:

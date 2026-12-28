@@ -6,7 +6,7 @@ OPT=/opt/multiseat; VAR=/var/lib/multiseat; REC=$VAR/install; LOG=/var/log/multi
 
 # Stopping seats can kill the terminal you are in, so run as a system service
 if [[ ${1:-} != --detached && ${1:-} != --cleanup-only ]]; then
-  if pacman -Qo $OPT/uninstall.sh >/dev/null 2>&1; then
+  if command -v pacman >/dev/null && pacman -Qo $OPT/uninstall.sh >/dev/null 2>&1; then
     echo "Installed as a package. Remove the extra seats first, then: sudo pacman -Rns multiseat-bin"; exit 1
   fi
   read -rp "Close all extra seats and remove multiseat? Save your work first. [y/N] " a
@@ -65,11 +65,12 @@ fi
 echo "removing files"
 rm -f /etc/systemd/system/multiseat.service /etc/systemd/system/multiseatd.service \
   /etc/sudoers.d/90-multiseat-guests /usr/share/applications/multiseat.desktop /usr/local/bin/multiseat /usr/local/bin/multiseat-gui /etc/xdg/autostart/multiseat-confirm.desktop
+rm -f /usr/share/wayland-sessions/plasma-multiseat.desktop
 rm -rf $OPT /etc/multiseat /run/multiseat /run/multiseatd
 groupdel multiseat-guests 2>/dev/null; groupdel multiseat 2>/dev/null
 systemctl daemon-reload
 
-if [[ -s $REC/packages ]]; then
+if [[ -s $REC/packages ]] && command -v pacman >/dev/null; then
   echo "removing packages added by the installer"
   # one at a time, repeating: anything other software now needs is kept
   progress=1

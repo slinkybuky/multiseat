@@ -58,9 +58,39 @@ Keep both monitors enabled as separate outputs in the main Wayland session.
 Enable **Share the GPU without restarting the main desktop**. Leave one monitor
 and input devices on the main seat. Assign one additional monitor and its
 own keyboard and mouse to each guest. Apply from the monitor you will keep.
+
+#### Native Plasma sharing (experimental)
+
+The installer recognizes **KWin 6.8.0 through 6.8.4**. The patch has been
+applied to each matching upstream source archive. Only 6.8.4 has been
+compiled and started locally. It builds a private KWin
+under `/opt/multiseat/native` or reuses a matching build. The first build
+requires internet access and can take several minutes. The installer adds
+**Plasma (Multiseat)** to the login screen and leaves stock Plasma available.
+Log out once and choose that session. It uses a temporary systemd user
+override for this login. Uninstall removes the private files and login entry.
+Log out to finish unloading a running private compositor.
+
+Plasma checks the selected outputs before moving input. The main KWin
+removes the guest monitor from its desktop and requests an atomic DRM
+lease for that connector, CRTC and primary plane. A service passes the
+lease to the guest account's KWin, which starts as part of its own Plasma
+session. Stopping the service releases the monitor back to the main desktop.
+Moving inputs keeps both desktops running. Changing the guest monitor
+restarts that guest and may clear its temporary home. Save work first.
+
+Driver support is required. Physical handoff is experimental, including on
+NVIDIA. Leave the confirmation timer enabled. If a lease fails, inspect
+`journalctl -b -u multiseat-seat1-display` and
+`journalctl -b -t multiseat-seat1`. Choose regular Plasma at login for
+recovery. A change to the stock KWin binaries disables the private launcher
+until a compatible build is installed. Other KWin versions need a separately
+tested patch. Plasma sharing reports an error if the integration is missing.
+
+#### Fullscreen sharing on other Wayland desktops
+
 The helper checks the output names and Wayland protocols before moving input.
 It waits for the first frame callback before reporting startup success.
-
 The main desktop must support layer-shell and viewporter. It keeps control of
 all shared monitors. Each guest runs Labwc with a software-rendered headless
 output (typically 1280×720) scaled to its monitor. A terminal opens if no
@@ -141,11 +171,44 @@ always win over the default.
 * PipeWire or PulseAudio for per-seat audio (optional but recommended)
 * PyQt6 for the graphical editor (`pip install PyQt6`)
 
-Tested distributions: Arch/CachyOS, Debian/Ubuntu, Fedora, openSUSE, Alpine,
-Void, Gentoo. Package hints are generated for pacman, apt, dnf, zypper, apk,
-xbps and emerge.
+## Install on systemd Linux
 
-## Install
+Use the source archive on a different architecture or when the standalone
+binary needs newer system libraries. Extract it and check the local runtime
+without changing anything.
+
+```sh
+tar xzf multiseat-linux-source.tar.gz
+cd multiseat
+bash install.sh --check
+```
+
+* **Dedicated GPUs** — Use `sudo bash install.sh --dedicated-only`. Leave
+  the host session running on its own GPU. A host running X11 or Wayland can
+  use a supported Wayland compositor on a separate card. Automatic selection
+  tries the matching guest desktop first and falls back to an installed
+  compositor such as Weston. A desktop that holds another card open may
+  need configuration to release it first. Keep all outputs from one card
+  on the same seat.
+* **Single GPU** — Use `sudo bash install.sh` on a supported Plasma Wayland
+  installation. On non-Arch systems install the distribution's build
+  dependencies for the matching KWin source first, including CMake, Ninja,
+  curl and a C++23 compiler. Check the installer log for the private build
+  result. If unavailable, dedicated seats can still use system compositors.
+  Choose **Plasma (Multiseat)** at login after a successful build.
+
+The installer has package commands for pacman, apt-get, dnf and zypper.
+On other systems provision the prerequisites listed by the check and add
+`--no-packages`. This also skips the private Arch compositor stack. Non-Arch
+dependencies are kept on uninstall. Source installs should be updated by
+rerunning the source installer. Remove with `sudo bash /opt/multiseat/uninstall.sh`.
+
+A working systemd, logind, udev, PAM login and writable system directories
+are required. The installer attempts a snapshot first. If no snapshot tool
+is available, make a backup before choosing `--no-snapshot`. The package
+commands outside Arch have been tested with simulated package managers only.
+
+## Development
 
 Run straight from a checkout:
 
@@ -418,7 +481,7 @@ On a dedicated GPU, **Follow main desktop** asks logind which desktop is
 active on seat0. It recognizes KDE Plasma, GNOME, Hyprland, niri, labwc,
 Sway, Weston and Cage. The last recognized choice is saved for startup
 before the main login. If a matching launcher is unavailable, the seat card
-shows the fallback. Shared Wayland guests use Labwc. Dedicated DRM leases
+shows the fallback. Shared guests use Plasma on supported KDE systems and Labwc on other desktops. Dedicated DRM leases
 require a lease-capable compositor.
 
 Extra seats automatically sign in through PAM using separate temporary
