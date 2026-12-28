@@ -1,4 +1,5 @@
 import json
+import subprocess
 import os
 import tempfile
 import unittest
@@ -17,6 +18,7 @@ class Switching(unittest.TestCase):
         return context.start()
 
     def setUp(self):
+        self.original_run = subprocess.run
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -78,10 +80,21 @@ class Switching(unittest.TestCase):
         self.run.return_value.stdout = "User=guest1\nActiveState=active\n"
         with patch.dict(os.environ, XDG_SEAT="seat0"), \
              patch("multiseat.gui.terminal.shutil.which", return_value="/usr/bin/konsole"), \
-             patch("multiseat.gui.terminal.pwd.getpwnam", return_value=SimpleNamespace(pw_uid=1010, pw_name="guest1")):
+             patch("multiseat.gui.terminal.pwd.getpwnam", return_value=SimpleNamespace(pw_uid=1010, pw_name="guest1", pw_dir="/home/guest1")):
             cmd = terminal_command("seat1")
+            self.assertNotIn("$HOME", " ".join(cmd))
+            with patch("multiseat.gui.terminal.WAIT_FOR_DISPLAY", 'printf %s "$HOME"'):
+                probe = terminal_command("seat1")
+            # Exercise the post-sudo command with a different caller home.
+            with patch("subprocess.run", self.original_run):
+                result = subprocess.run(probe[probe.index("/usr/bin/env"):],
+                                        env={"HOME": "/home/owner"}, text=True,
+                                        capture_output=True, check=True)
+            self.assertEqual(result.stdout, "/home/guest1")
             self.assertIn("guest1", cmd)
-            self.assertIn("XDG_RUNTIME_DIR=/run/user/1010", cmd)
+            self.assertIn("HOME=/home/guest1", cmd)
+            self.assertIn("-i", cmd)
+            self.assertNotIn("WAYLAND_DISPLAY=wayland-0", cmd)
             self.assertIn("XDG_SEAT=seat1", cmd)
             self.run.return_value.stdout = "User=guest1\nActiveState=inactive\n"
             with self.assertRaisesRegex(ValueError, "not running"):

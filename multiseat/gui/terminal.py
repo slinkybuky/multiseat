@@ -1,11 +1,12 @@
 """Open a local terminal connected to an active seat's login account."""
+import base64
 import os
 import pwd
 import re
 import shutil
 import subprocess
 
-from ..handoff import FIND_DISPLAY
+from ..handoff import WAIT_FOR_DISPLAY
 
 
 def terminal_command(seat_id):
@@ -29,9 +30,26 @@ def terminal_command(seat_id):
     user = pwd.getpwnam(props["User"])
     if user.pw_uid == 0:
         raise ValueError("Cannot open a root seat.")
-    runtime = f"/run/user/{user.pw_uid}"
-    return [executable, flag, "/usr/bin/sudo", "-H", "-u", user.pw_name, "--", "/usr/bin/env",
-            f"XDG_RUNTIME_DIR={runtime}", f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus",
+    # Keep authentication and connection failures visible in the local terminal.
+    wrapper = """
+cd / || exit 1
+"$@"
+status=$?
+if [ "$status" -ne 0 ]; then
+    printf 'Seat terminal exited with status %s. Press Enter to close.' "$status"
+    read -r answer
+fi
+exit "$status"
+"""
+    # Konsole may expand $HOME and other named variables in -e arguments
+    # before sudo changes users. Pass the constant script as opaque data.
+    payload = base64.b64encode(WAIT_FOR_DISPLAY.encode()).decode("ascii")
+    bootstrap = 'exec /bin/sh -c "$(printf %s "$1" | /usr/bin/base64 -d)" seat-shell /bin/bash -il'
+    return [executable, flag, "/bin/sh", "-c", wrapper, "seat-terminal",
+            "/usr/bin/sudo", "-H", "-u", user.pw_name, "--", "/usr/bin/env", "-i",
+            "PATH=/usr/local/bin:/usr/bin:/bin", "SHELL=/bin/bash",
+            f"HOME={user.pw_dir}", f"USER={user.pw_name}", f"LOGNAME={user.pw_name}",
+            f"TERM={os.environ.get('TERM') or 'xterm-256color'}",
+            f"LANG={os.environ.get('LANG') or 'C.UTF-8'}",
             f"XDG_SEAT={seat_id}", f"MULTISEAT_SEAT={seat_id}", "XDG_SESSION_TYPE=wayland",
-            "WAYLAND_DISPLAY=wayland-0", "/bin/bash", "-c",
-            FIND_DISPLAY + '\ncd "$HOME" && exec /bin/bash -il']
+            "/bin/sh", "-c", bootstrap, "seat-bootstrap", payload]

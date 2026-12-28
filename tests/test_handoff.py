@@ -154,3 +154,25 @@ esac
         self.assertIn(handoff.WAIT_FOR_DISPLAY, argv)
         self.assertEqual(argv[-1], layout.seats[1].apps[0])
         subprocess.run(["/bin/sh", "-n"], input=handoff.WAIT_FOR_DISPLAY, text=True, check=True)
+
+class GuestEnvironmentTests(unittest.TestCase):
+    def test_guest_display_and_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("wayland-0", "wayland-2"):
+                (root / name).touch()  # Simulate sockets without binding in restricted environments.
+            manager = root / "systemctl"
+            manager.write_text("#!/bin/sh\necho WAYLAND_DISPLAY=wayland-2\necho DISPLAY=:3\necho XAUTHORITY=/guest/auth\necho HOME=/wrong\n")
+            manager.chmod(0o755)
+            script = handoff.WAIT_FOR_DISPLAY.replace('/run/user/$(id -u)', tmp).replace('[ -S ', '[ -f ')
+            result = subprocess.run(["/bin/sh", "-c", script, "app", "/usr/bin/env"],
+                                    env=dict(PATH=f"{tmp}:/usr/bin", HOME=tmp, DISPLAY=":0",
+                                             XDG_DATA_HOME="/wrong", XAUTHORITY="/wrong"),
+                                    capture_output=True, text=True, timeout=3, check=True)
+            env = dict(line.split("=", 1) for line in result.stdout.splitlines())
+            self.assertEqual(env["WAYLAND_DISPLAY"], "wayland-2")
+            self.assertEqual(env["DISPLAY"], ":3")
+            self.assertEqual(env["XAUTHORITY"], "/guest/auth")
+            self.assertEqual(env["XDG_DATA_HOME"], tmp + "/.local/share")
+            self.assertEqual(env["PWD"], tmp)
+            self.assertTrue(Path(env["TMPDIR"]).is_dir())

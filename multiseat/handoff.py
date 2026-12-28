@@ -7,7 +7,14 @@ from pathlib import Path
 
 # Runs as the seat user, inside the service's PAM session. Keep the script
 # constant and pass the compositor and its arguments as separate argv items.
-ACTIVATE = r'''
+GUEST_PATHS = r'''
+export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share"
+export XDG_CACHE_HOME="$HOME/.cache" XDG_STATE_HOME="$HOME/.local/state"
+export TMPDIR="$XDG_RUNTIME_DIR/multiseat-tmp"
+mkdir -p -m 700 "$TMPDIR" || exit 1
+'''
+
+ACTIVATE = (r'''
 set -eu
 fail() { echo "seat startup: $*" >&2; exit 1; }
 sid=${XDG_SESSION_ID:-self}
@@ -42,7 +49,9 @@ if [ -n "${MULTISEAT_GUEST_DESKTOP:-}" ]; then
         sleep 0.1
     done
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-    dbus-update-activation-environment --systemd XDG_SEAT XDG_SESSION_ID \
+''' + GUEST_PATHS + r'''
+    dbus-update-activation-environment --systemd XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME TMPDIR \
+        XDG_SEAT XDG_SESSION_ID \
         XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION \
         XDG_CONFIG_DIRS MULTISEAT_SEAT KWIN_DRM_DEVICES AQ_DRM_DEVICES \
         __EGL_VENDOR_LIBRARY_FILENAMES GBM_BACKEND || fail "cannot set guest desktop environment"
@@ -53,7 +62,7 @@ if [ -n "${MULTISEAT_GUEST_DESKTOP:-}" ]; then
     fi
 fi
 exec "$@"
-'''.strip()
+''').strip()
 
 
 def master(card):
@@ -106,24 +115,47 @@ def failure(seat, since):
 # Apps share the compositor account's runtime directory. A separate PAM
 # login for each app would compete for the same foreground seat.
 FIND_DISPLAY = r'''
-for socket in "$XDG_RUNTIME_DIR"/wayland-*; do
-    if [ -S "$socket" ]; then
-        export WAYLAND_DISPLAY="${socket##*/}"
-        break
-    fi
-done
+# Read only display metadata, never eval a user manager's environment.
+unset DISPLAY XAUTHORITY WAYLAND_DISPLAY WAYLAND_SOCKET
+session_env=$(systemctl --user show-environment 2>/dev/null || :)
+while IFS= read -r entry; do
+    case "$entry" in
+        DISPLAY=*|XAUTHORITY=*|XDG_CURRENT_DESKTOP=*|XDG_SESSION_DESKTOP=*)
+            export "$entry" ;;
+        WAYLAND_DISPLAY=wayland-*)
+            if [ -S "$XDG_RUNTIME_DIR/${entry#*=}" ]; then export "$entry"; fi ;;
+    esac
+done <<EOF
+$session_env
+EOF
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    for socket in "$XDG_RUNTIME_DIR"/wayland-*; do
+        if [ -S "$socket" ]; then
+            export WAYLAND_DISPLAY="${socket##*/}"
+            break
+        fi
+    done
+fi
 '''.strip()
 
 WAIT_FOR_DISPLAY = (r'''
 set -eu
+cd "$HOME"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+''' + GUEST_PATHS + r'''
 i=0
-until [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do
+while :; do
+''' + FIND_DISPLAY + r'''
+    if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        # Give Plasma time to publish Xwayland credentials after binding.
+        if [ "${XDG_CURRENT_DESKTOP:-}" != KDE ] || [ -n "${DISPLAY:-}" ] || [ "$i" -ge 50 ]; then
+            break
+        fi
+    fi
     i=$((i+1))
-    [ "$i" -lt 250 ] || exit 1
+    [ "$i" -lt 250 ] || { echo "No guest Wayland socket" >&2; exit 1; }
     sleep 0.1
-''' + FIND_DISPLAY + '''
 done
 exec "$@"
 ''').strip()

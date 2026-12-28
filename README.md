@@ -373,9 +373,12 @@ Choose **Keep changes** within 60 seconds or the system timer starts restoring
 the previous layout. A rollback cannot recover closed apps or unsaved data.
 
 **Terminal** opens a terminal on the manager's desktop. For another managed
-seat it uses sudo to run Bash as the active service account with its runtime
-directory and wayland-0 display. This requires permission to run sudo as that
-user. Use the terminal from the main desktop to manage guest seats.
+seat it uses sudo to run Bash as the guest. Terminal and startup apps read
+the guest's Wayland socket and X11 credentials from the guest user manager.
+Run `id -un`, `pwd` and `steam` there to check which account launches Steam.
+Guest Plasma apps get their own XDG paths and temporary directory. Shared
+network ports, fixed global locks and online account limits still apply.
+Guest data, including Steam downloads in the home directory, is temporary.
 
 ### Guest desktops
 
