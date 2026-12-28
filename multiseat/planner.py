@@ -605,6 +605,17 @@ def build_plan(
             ))
 
         if seat_plan.argv and seat_plan.compositor != "none":
+            compositor_env = dict(seat_plan.env)
+            device = host.card(seat_plan.card)
+            # On hybrid machines GLVND can select NVIDIA even when Weston
+            # correctly opens the Intel KMS node. Pin only this compositor.
+            if (seat_plan.mode == "per_card" and seat_plan.compositor == "weston"
+                    and device and device.driver in {"i915", "xe"}
+                    and any(c.driver == "nvidia" for c in host.cards)):
+                compositor_env.update(
+                    __EGL_VENDOR_LIBRARY_FILENAMES="/usr/share/glvnd/egl_vendor.d/50_mesa.json",
+                    GBM_BACKEND="dri",
+                )
             plan.actions.append(Action(
                 key=f"unit:{seat_plan.unit}",
                 kind="start_unit",
@@ -614,7 +625,7 @@ def build_plan(
                     "unit": seat_plan.unit,
                     "argv": seat_plan.argv,
                     "user": seat_plan.account,
-                    "env": dict(seat_plan.env),
+                    "env": compositor_env,
                     "restart": "always",
                     "restart_flag": True,
                 },

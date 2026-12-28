@@ -146,6 +146,22 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(seat.env["XDG_SEAT"], "seat1")
         self.assertEqual(seat.unit, "multiseat-seat1")
 
+    def test_weston_intel_output_on_nvidia_host(self):
+        layout = make_layout(1)
+        layout.seats[1].apps = ["foot"]
+        for driver in ("i915", "xe", "nvidia"):
+            host = make_host(cards=[card("card0", "nvidia", "DP-1", True),
+                                    card("card1", driver, "HDMI-A-1")])
+            plan = build_plan(layout, host, user_exists=lambda name: True)
+            envs = {a.data["unit"]: a.data["env"] for a in plan.actions if a.kind == "start_unit"}
+            env = envs["multiseat-seat1"]
+            if driver == "nvidia":
+                self.assertNotIn("GBM_BACKEND", env)
+            else:
+                self.assertEqual(env["GBM_BACKEND"], "dri")
+                self.assertTrue(env["__EGL_VENDOR_LIBRARY_FILENAMES"].endswith("/50_mesa.json"))
+            self.assertNotIn("GBM_BACKEND", envs["multiseat-seat1-app1"])
+
     def test_reserved_card_is_never_reused(self) -> None:
         layout = make_layout(1)
         layout.devices = [

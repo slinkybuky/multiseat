@@ -74,12 +74,14 @@ def _check_displays(plan, started):
                (s.unit in started or s.mode == "per_card")]
     if not targets:
         return []
+    stable = {}
     deadline = time.monotonic() + 8
     while True:
         errors = []
         for seat in targets:
             hint = f"See journalctl -b -u {seat.unit}"
             if not _running(seat.unit):
+                stable.pop(seat.unit, None)
                 errors.append(f"{seat.name} is not running. {hint}")
                 continue
             if seat.mode != "per_card":
@@ -94,10 +96,19 @@ def _check_displays(plan, started):
             if not pid.isdigit() or not any(str(fd.resolve()) == node
                                             for fd in Path(f"/proc/{pid}/fd").glob("*")):
                 errors.append(f"{seat.name} has not opened {node}. {hint}")
+                stable.pop(seat.unit, None)
+                continue
             for connector in seat.connectors:
                 enabled = Path("/sys/class/drm") / Path(connector).name / "enabled"
                 if enabled.is_file() and enabled.read_text().strip() == "disabled":
                     errors.append(f"{connector} is disabled. {hint}")
+            # A previous framebuffer can still be enabled during a crash loop.
+            if seat.unit in started:
+                now = time.monotonic()
+                if stable.get(seat.unit, (None,))[0] != pid:
+                    stable[seat.unit] = (pid, now)
+                if now - stable[seat.unit][1] < 2:
+                    errors.append(f"{seat.name} did not stay running on {node}. {hint}")
         if not errors or time.monotonic() >= deadline:
             return errors
         time.sleep(0.4)
