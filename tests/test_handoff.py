@@ -88,6 +88,20 @@ esac
         self.assertEqual(events[0], ("--action=remove", "old rules"))
         self.assertEqual(events[1], ("--action=add", seats.rules_text(mapping)))
 
+    def test_camera_and_mic_share_path(self):
+        layout = make_layout()
+        path = "/sys/devices/usb1/1-2"
+        layout.devices = [Device("cam", "Camera", "cam", path, "seat1"),
+                          Device("mic", "Microphone", "mic", path, "seat1")]
+        rules = seats.rules_text(seats.assignments(layout))
+        self.assertIn('SUBSYSTEM=="sound"', rules)
+        self.assertIn('SUBSYSTEM=="video4linux"', rules)
+        self.assertNotIn("master-of-seat", rules)
+        layout.devices[1].seat_id = "seat0"
+        rules = seats.rules_text(seats.assignments(layout))
+        self.assertNotIn("sound", rules)
+        self.assertIn("video4linux", rules)
+
     def test_port_one_does_not_match_port_ten(self):
         rule = seats.match_for(Device("test", "Keyboard", "test", path="/sys/devices/usb1/1-1"))
         self.assertEqual(rule, 'DEVPATH=="/devices/usb1/1-1|/devices/usb1/1-1/*"')

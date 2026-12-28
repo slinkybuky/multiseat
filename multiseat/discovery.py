@@ -386,7 +386,7 @@ def discover_cameras(root: Path = Path("/sys/class/video4linux")) -> list[Device
             continue
         found[str(parent)] = Device(
             id=f"camera:{parent}", kind="Camera", name=read_text(node / "name", node.name),
-            path=str(parent), attrs={"sysfs": str(parent)},
+            path=str(parent), attrs={"sysfs": str(parent), "usb": str(parent)},
         )
     return list(found.values())
 
@@ -406,7 +406,7 @@ def discover_sound(root: Path = Path("/sys/class/sound")) -> list[Device]:
         found.append(Device(
             id=f"audio:{serial or real.parent.parent}", kind=" + ".join(kinds),
             name=label or read_text(card / "id", card.name), path=str(real),
-            attrs={"sysfs": str(real)},
+            attrs={"sysfs": str(real), "usb": str(parent or "")},
         ))
     return found
 

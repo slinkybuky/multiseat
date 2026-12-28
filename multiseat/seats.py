@@ -49,6 +49,10 @@ def assignments(layout):
             continue
         match = match_for(d)
         if match:
+            # Sibling functions may share both the serial and the USB path.
+            scope = ("video4linux" if d.kind == "Camera" else
+                     "sound" if d.category == "audio" else "input|hidraw")
+            match = f'SUBSYSTEM=="{scope}", {match}'
             found[match] = (d.seat_id, d.attrs.get("sysfs") or d.path)
     return found
 
@@ -56,8 +60,13 @@ def assignments(layout):
 def rules_text(found):
     lines = []
     for match, (seat, _) in sorted(found.items()):
-        lines.append(f'SUBSYSTEM=="{"|".join(SUBSYSTEMS)}", {match}, TAG+="seat", ENV{{ID_SEAT}}="{seat}"')
-        lines.append(f'SUBSYSTEM=="input", KERNEL=="input*", {match}, TAG+="master-of-seat"')
+        if match.startswith('SUBSYSTEM=='):
+            scope, match = match.split(", ", 1)
+        else:
+            scope = 'SUBSYSTEM=="drm"' if match.endswith('/drm/*"') else 'SUBSYSTEM=="input|hidraw"'
+        lines.append(f'{scope}, {match}, TAG+="seat", ENV{{ID_SEAT}}="{seat}"')
+        if scope == 'SUBSYSTEM=="input|hidraw"':
+            lines.append(f'SUBSYSTEM=="input", KERNEL=="input*", {match}, TAG+="master-of-seat"')
     return "\n".join(lines) + "\n"
 
 
@@ -87,14 +96,24 @@ def sync(layout, run=subprocess.run):
             if node.name[4:].isdigit():
                 cards[node.name] = (expected, str(gpu))
     retry = {gpu for card, (seat, gpu) in cards.items() if drm_owner(card, run) != seat}
-    moved = sorted({(new.get(k) or old[k])[1] for k in set(new) | set(old)
-                    if (new.get(k) or ("seat0",))[0] != (old.get(k) or ("seat0",))[0]})
-    moved = sorted(p for p in set(moved) | retry if p and Path(p).exists())
+    # Scope the synthetic unplug too, so moving video does not interrupt audio.
+    scopes = {gpu: {"drm"} for gpu in retry}
+    for key in set(new) | set(old):
+        if new.get(key, ("seat0",))[0] == old.get(key, ("seat0",))[0]:
+            continue
+        path = (new.get(key) or old[key])[1]
+        if key.startswith('SUBSYSTEM=="'):
+            subsystems = key.split('"', 2)[1].split("|")
+        else:
+            # Old unscoped rules need one full refresh on migration.
+            subsystems = ("drm",) if key.endswith('/drm/*"') else SUBSYSTEMS
+        scopes.setdefault(path, set()).update(subsystems)
+    moved = sorted(p for p in scopes if p and Path(p).exists())
 
     def trigger(action):
         for path in moved:
             run(["udevadm", "trigger", f"--parent-match={path}", f"--action={action}",
-                 *[f"--subsystem-match={s}" for s in SUBSYSTEMS]], check=True, timeout=8)
+                 *[f"--subsystem-match={s}" for s in sorted(scopes[path])]], check=True, timeout=8)
         run(["udevadm", "settle", "--timeout=8"], check=True, timeout=10)
 
     # The old desktop must see removal under the OLD rules, then have

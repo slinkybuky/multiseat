@@ -95,6 +95,8 @@ class SimpleWindow(MainWindow):
     """Reuses MainWindow's scanning, hot-plug and apply logic with a new face."""
 
     def _build_ui(self):
+        self._expanded = set()
+        self._bundles = {}
         self.setWindowTitle("Multiseat")
         self.resize(1040, 820)
         root = QWidget()
@@ -225,7 +227,7 @@ class SimpleWindow(MainWindow):
                tuple((s.seat_id, s.mode, s.compositor, s.account) for s in self.plan.seats.values()),
                tuple((s.id, s.name, s.enabled, s.compositor, s.display_mode, tuple(s.apps)) for s in self.layout.seats),
                tuple((d.id, d.name, d.kind, d.seat_id, d.connected,
-                       d.attrs.get("card"), d.attrs.get("connector")) for d in self.layout.devices))
+                       d.attrs.get("usb"), d.attrs.get("card"), d.attrs.get("connector")) for d in self.layout.devices))
         if key != self._drawn:
             self._drawn = key
             QTimer.singleShot(0, self._draw)  # not while a drop-down is still emitting
@@ -236,6 +238,9 @@ class SimpleWindow(MainWindow):
             show = False
             for row in group.findChildren(QWidget, "deviceRow"):
                 matches = query in group.title().casefold() or query in row.property("description")
+                parent = row.property("bundle")
+                if parent and not query and parent not in self._expanded:
+                    matches = False
                 row.setVisible(matches)
                 show |= matches
             group.setVisible(show or query in group.title().casefold())
@@ -246,18 +251,21 @@ class SimpleWindow(MainWindow):
         self.rows.addWidget(box)
         return layout
 
-    def _row(self, parent, text, *widgets, device=None):
+    def _row(self, parent, text, *widgets, device=None, toggle=None):
         wrapper = QWidget()
         wrapper.setObjectName("deviceRow")
         wrapper.setProperty("description", text.casefold())
         row = QHBoxLayout(wrapper)
         row.setContentsMargins(0, 0, 0, 0)
+        if toggle:
+            row.addWidget(toggle)
         label = DeviceLabel(text, device.id) if device else QLabel(text)
         label.setWordWrap(True)
         row.addWidget(label, 1)
         for widget in widgets:
             row.addWidget(widget)
         parent.addWidget(wrapper)
+        return wrapper
 
     def _button(self, text, action):
         button = QPushButton(text)
@@ -272,6 +280,40 @@ class SimpleWindow(MainWindow):
         box.activated.connect(lambda _=0: self._assign_device(device.id, box.currentData()))
         return box
 
+    def _bundle_row(self, box, key, parts):
+        name = min((d.name for d in parts), key=len)
+        kinds = " · ".join(d.kind for d in parts)
+        button = QPushButton()
+        button.setCheckable(True)
+        button.setChecked(key in self._expanded)
+        button.setText("▾" if button.isChecked() else "▸")
+        button.setFixedWidth(32)
+        button.setAccessibleName(f"Show functions of {name}")
+
+        def toggle(opened):
+            (self._expanded.add if opened else self._expanded.discard)(key)
+            button.setText("▾" if opened else "▸")
+            self._filter(self.search.text())
+
+        button.toggled.connect(toggle)
+        picker = Choice()
+        picker.setAccessibleName(f"Move all functions of {name}")
+        picker.setPlaceholderText("Multiple seats")
+        for seat in self.layout.seats:
+            picker.addItem(seat.name, seat.id)
+        owners = {d.seat_id for d in parts}
+        picker.setCurrentIndex(picker.findData(owners.pop()) if len(owners) == 1 else -1)
+        picker.activated.connect(lambda _: self._assign_device(key, picker.currentData()))
+        header = self._row(box, f"{name}  ·  {kinds}", picker, toggle=button)
+        description = " ".join(f"{d.name} {d.kind}" for d in parts).casefold()
+        header.setProperty("description", description)
+        header.setToolTip(f"Move all functions together or expand to assign each one. USB {key.split('/')[-1]}")
+        for d in parts:
+            child = self._row(box, f"{d.kind}  ·  {d.name}", self._picker(d), device=d)
+            child.layout().setContentsMargins(40, 0, 0, 0)
+            child.setProperty("bundle", key)
+            child.setProperty("description", description)
+
     def _draw(self):
         while self.rows.count():
             item = self.rows.takeAt(0)
@@ -281,6 +323,12 @@ class SimpleWindow(MainWindow):
                 widget.deleteLater()
         present = [d for d in self.layout.devices if d.connected]
         main = primary_card(self.host)
+        by_usb = {}
+        for d in present:
+            if d.category != "monitor" and d.attrs.get("usb"):
+                by_usb.setdefault("bundle:" + d.attrs["usb"], []).append(d)
+        self._bundles = {k: sorted(v, key=lambda d: d.kind) for k, v in by_usb.items() if len(v) > 1}
+        grouped = {d.id for parts in self._bundles.values() for d in parts}
         panel = QGroupBox("Seat layout")
         controls = QVBoxLayout(panel)
         share = QCheckBox("Allow multiple seats on the same GPU (DRM leases)")
@@ -336,7 +384,17 @@ class SimpleWindow(MainWindow):
             actions.addStretch()
             content.addLayout(actions)
             owned = [d for d in present if d.seat_id == seat.id]
+            for key, parts in self._bundles.items():
+                if all(d.seat_id == seat.id for d in parts):
+                    title = min((d.name for d in parts), key=len) + "  ·  " + " / ".join(d.kind for d in parts)
+                    label = DeviceLabel(title, key)
+                    label.setWordWrap(True)
+                    label.setToolTip("Drag all functions together. Expand below to move just one.")
+                    content.addWidget(label)
             for device in sorted(owned, key=lambda d: (d.category != "monitor", d.kind)):
+                parts = self._bundles.get("bundle:" + device.attrs.get("usb", ""))
+                if parts and all(d.seat_id == seat.id for d in parts):
+                    continue
                 title = f"{device.kind}   ·   {device.name}"
                 if device.category == "monitor":
                     title += f" · {device.attrs.get('card', '?')} / {connector(device)}"
@@ -366,8 +424,12 @@ class SimpleWindow(MainWindow):
                   else all(d.seat_id == "seat0" for d in screens)):
                 self._row(box, "", self._button("Create a seat with this card",
                                                lambda c=card: self._seat_for(c)))
+        if self._bundles:
+            box = self._section("Multi-function USB devices")
+            for key, parts in self._bundles.items():
+                self._bundle_row(box, key, parts)
         for title, _ in TYPES:
-            group = [d for d in present if d.category != "monitor" and type_of(d) == title]
+            group = [d for d in present if d.category != "monitor" and d.id not in grouped and type_of(d) == title]
             if group:
                 box = self._section(title)
                 for device in sorted(group, key=lambda d: d.name.casefold()):
@@ -477,10 +539,15 @@ class SimpleWindow(MainWindow):
     def _assign_device(self, device_id, seat_id):
         if self._busy or self._keep or not self.layout.seat(seat_id):
             return
-        device = next((d for d in self.layout.devices if d.id == device_id and d.connected), None)
-        if not device or device.seat_id == seat_id:
+        ids = {d.id for d in self._bundles[device_id]} if device_id in self._bundles else {device_id}
+        changed = [d for d in self.layout.devices if d.connected and d.id in ids and d.seat_id != seat_id]
+        if not changed:
             return
-        super()._assign_device(device_id, seat_id)
+        for d in changed:
+            d.seat_id = seat_id
+        name = changed[0].name if len(changed) == 1 else f"{len(changed)} functions"
+        self.status.showMessage(f"Moved {name} to {self.layout.seat(seat_id).name}.", 5000)
+        self._touch()
         if self.live.isChecked():
             self._live_timer.start(900)
 

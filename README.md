@@ -368,6 +368,10 @@ close the desktop session. Save your work first.
 
 **Apply changes** sends the layout to multiseatd. **Switch on drop** opts
 into applying the entire valid layout after a short pause following a move.
+Under **Multi-function USB devices**, use the top picker to move all functions
+or expand the arrow to assign the camera, microphone or controls separately.
+A split group shows **Multiple seats**. Groups follow the physical USB device,
+so two identical webcams on different ports remain separate.
 Input moves can happen live. Display changes can restart affected sessions.
 Choose **Keep changes** within 60 seconds or the system timer starts restoring
 the previous layout. A rollback cannot recover closed apps or unsaved data.

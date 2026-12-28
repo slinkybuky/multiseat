@@ -170,6 +170,44 @@ class GuiTests(unittest.TestCase):
             self.assertIsNone(window._keep)
             self.assertIn("input:living", [d.id for d in window.layout.devices_for("seat1")])
 
+    def test_usb_functions(self):
+        from PyQt6.QtWidgets import QPushButton, QWidget
+        from multiseat.gui.simple import SimpleWindow, Choice
+        layout = make_layout()
+        layout.devices.extend([
+            Device("camera:a", "Camera", "Webcam HD", attrs={"usb": "/a"}),
+            Device("audio:a", "Microphone", "Webcam", attrs={"usb": "/a"}),
+            Device("camera:b", "Camera", "Webcam HD", attrs={"usb": "/b"}),
+        ])
+        window = SimpleWindow(layout=layout, host=make_host(), layout_path=self.root / "usb.json",
+                              discover=lambda: [replace(d) for d in layout.devices], hotplug=False)
+        self.addCleanup(window.close)
+        window.show()
+        self.app.processEvents()
+        self.assertEqual(list(window._bundles), ["bundle:/a"])
+        def picker():
+            return next(b for b in window.body.findChildren(Choice)
+                        if b.accessibleName().startswith("Move all"))
+        def children():
+            return [w for w in window.body.findChildren(QWidget, "deviceRow")
+                    if w.property("bundle") == "bundle:/a"]
+        self.assertEqual(len(children()), 2)
+        self.assertTrue(all(w.isHidden() for w in children()))
+        next(b for b in window.body.findChildren(QPushButton)
+             if b.accessibleName().startswith("Show functions")).click()
+        self.assertFalse(any(w.isHidden() for w in children()))
+        window._assign_device("audio:a", "seat1")
+        self.app.processEvents()
+        self.assertEqual(picker().currentIndex(), -1)
+        self.assertFalse(any(w.isHidden() for w in children()))
+        box = picker()
+        box.setCurrentIndex(box.findData("seat1"))
+        box.activated.emit(box.currentIndex())
+        owners = {d.id: d.seat_id for d in window.layout.devices}
+        self.assertEqual(owners["camera:a"], "seat1")
+        self.assertEqual(owners["audio:a"], "seat1")
+        self.assertEqual(owners["camera:b"], "seat0")
+
     def test_single_gpu_drops(self):
         from PyQt6.QtCore import QMimeData, QPoint, Qt
         from PyQt6.QtGui import QDragEnterEvent, QDropEvent
