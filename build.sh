@@ -10,11 +10,8 @@ $PI --noconfirm --clean --log-level WARN --name multiseat --distpath build/app -
     --specpath build --paths . --collect-submodules multiseat multiseat_main.py
 tar -C build/app -czf build/app.tar.gz multiseat
 R=$PWD
-set -- --add-data "$R/packaging/platform.sh:payload/packaging" --add-data "$R/shared:payload/shared" --add-data "$R/native:payload/native"
-[ -f build/sources.tar.gz ] || bash packaging/fetch-sources.sh
-extra=
-[ -f build/stack.tar.gz ] && extra=build/stack.tar.gz
-for f in build-stack.sh build/sources.tar.gz $extra install.sh install-daemon.sh uninstall.sh multiseat.patch drm-lease-manager.patch build/app.tar.gz; do
+set -- --add-data "$R/packaging/platform.sh:payload/packaging" --add-data "$R/native:payload/native"
+for f in install.sh install-daemon.sh uninstall.sh build/app.tar.gz; do
   set -- "$@" --add-data "$R/$f:payload"
 done
 $PI --noconfirm --clean --log-level WARN --onefile --name multiseat-setup --distpath dist \

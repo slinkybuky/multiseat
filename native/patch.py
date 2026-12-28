@@ -17,6 +17,7 @@ backend = root / "drm_backend.cpp"
 edit(root / "drm_backend.h", "    void handleUdevEvent();",
      "    void listenForSeats();\n    void handleUdevEvent();")
 edit(backend, '#include "drm_backend.h"', '''#include "drm_backend.h"
+#include "drm_connector.h"
 #include <sys/socket.h>
 #include <sys/un.h>''')
 edit(backend, 'class DrmAuthHandle\n', '''#include "lease.inc"

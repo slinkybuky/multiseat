@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -101,15 +102,32 @@ def package_managed():
     return owner.returncode != 1
 
 
-def check_and_download(progress=None):
-    """Interactive update for standalone installations only."""
+def available_update():
+    """Read release metadata only. Local development builds use their base version."""
     release = latest()
+    return release if eligible(release) else None
+
+
+def eligible(release):
     tag = release["tag_name"]
-    if not newer(tag, __version__):
+    if release.get("draft") or release.get("prerelease") or not re.fullmatch(r"v?\d+\.\d+\.\d+", tag):
+        return False
+    base, suffix, _ = __version__.partition("-")
+    return newer(tag, base) or (bool(suffix) and tag.lstrip("v") == base)
+
+
+def check_and_download(progress=None, *, release=None):
+    """Download the specific release offered to the user."""
+    if release is None:
+        release = available_update()
+    if not release or not eligible(release):
         return None
+    tag = release["tag_name"]
     if Path("/opt/multiseat/uninstall.sh").exists():
         if package_managed():
             raise RuntimeError(f"{tag} is available. Use your package manager to update Multiseat.")
+    if busy():
+        raise RuntimeError("Stop extra seats and finish pending changes before installing the update.")
     path = installer_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.parent.is_symlink():
@@ -185,10 +203,13 @@ def main():
     if package_managed():
         print("Use the original installation method to update Multiseat.")
         return 1
-    release = latest()
-    if not newer(release["tag_name"], __version__):
+    release = available_update()
+    if not release:
         print(f"Already up to date ({__version__}).")
         return 0
+    if busy():
+        print("Stop extra seats and finish pending changes before updating.")
+        return 1
     return run_release(release, "--this-version")
 
 
@@ -209,7 +230,6 @@ def busy():
 def automatic():
     """Only the standalone installer's root timer invokes this path."""
     import fcntl
-    import re
     if os.geteuid() != 0:
         print("Automatic updates run through multiseat-update.timer.")
         return 1

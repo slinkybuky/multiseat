@@ -473,6 +473,7 @@ class MainWindow(QMainWindow):
         self.mode_select = QComboBox()
         for value in MODES:
             self.mode_select.addItem(MODE_LABELS[value], value)
+        self.mode_select.model().item(self.mode_select.findData("lease")).setEnabled(self.host.lease_ready())
         self.mode_select.setToolTip(
             "Default for seats using 'Same as default'. Automatic picks one GPU per "
             "seat when possible. Choose Shared Wayland display to keep the main desktop running."
@@ -733,7 +734,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------- editing
     def _touch(self) -> None:
-        gpu.configure(self.layout, self.host.cards)
+        gpu.configure(self.layout, self.host.cards, supported=self.host.sharing_ready())
         self._autosave.start()
         self._refresh()
         if self.layout.auto_apply and self.plan.ok:
@@ -896,6 +897,9 @@ class MainWindow(QMainWindow):
         self._card_order.clear()
         for seat in self.layout.seats:
             card = SeatCard(seat, self._seats_host)
+            for policy, allowed in (("shared", self.host.sharing_ready() and not seat.is_main()),
+                                    ("lease", self.host.lease_ready())):
+                card.display_mode.model().item(card.display_mode.findData(policy)).setEnabled(allowed)
             card.changed.connect(self._touch)
             card.removed.connect(self._remove_seat)
             card.duplicated.connect(self._duplicate_seat)

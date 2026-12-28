@@ -105,7 +105,7 @@ class AppUpdateTests(unittest.TestCase):
                 patch.object(update, "cache_home", return_value=Path(folder)), \
                 patch.object(update, "__version__", "1.0.0"), \
                 patch.object(update, "latest", return_value=release), \
-                patch.object(update.subprocess, "run", return_value=Mock(returncode=1)), \
+                patch.object(update.subprocess, "run", return_value=Mock(returncode=1, stdout="")), \
                 patch.object(update.urllib.request, "urlopen", return_value=reply), \
                 patch.object(update.subprocess, "Popen") as launch:
             path = update.check_and_download(lambda done, total: progress.append((done, total)))
@@ -142,3 +142,24 @@ class AppUpdateTests(unittest.TestCase):
             run.return_value.stderr = ""
             with self.assertRaises(RuntimeError):
                 update.set_timer(True)
+
+
+class UpgradeSafetyTests(unittest.TestCase):
+    def test_development_build_does_not_downgrade(self):
+        with patch.object(update, "__version__", "0.5.15-dev"):
+            self.assertFalse(update.eligible({"tag_name": "v0.5.14"}))
+            self.assertTrue(update.eligible({"tag_name": "v0.5.15"}))
+            self.assertFalse(update.eligible({"tag_name": "v0.6.0", "prerelease": True}))
+            self.assertFalse(update.eligible({"tag_name": "v0.6.0", "draft": True}))
+
+    def test_active_seat_blocks_manual_install_but_allows_check(self):
+        with patch.object(update, "__version__", "1.0.0"), \
+                patch.object(update, "latest", return_value={"tag_name": "v2.0.0"}), \
+                patch.object(update, "busy", return_value=True), \
+                patch.object(update, "package_managed", return_value=False), \
+                patch.object(update, "download") as download:
+            release = update.available_update()
+            self.assertTrue(release)
+            with self.assertRaisesRegex(RuntimeError, "Stop extra seats"):
+                update.check_and_download(release=release)
+            download.assert_not_called()

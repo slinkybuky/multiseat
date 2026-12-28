@@ -1,6 +1,0 @@
-[Desktop Entry]
-Name=Plasma (Multiseat)
-Type=Application
-Exec=/opt/multiseat/native/session
-TryExec=/opt/multiseat/native/session
-DesktopNames=KDE

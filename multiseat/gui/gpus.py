@@ -36,12 +36,13 @@ def attach(window):
 
     def refresh(force=False):
         layout, cards = window.layout, window.host.cards
-        key = (gpu.sharing(layout, cards), [c.node for c in cards],
-               [(s.id, s.name, gpu.seat_card(layout, cards, s.id)) for s in layout.seats])
+        key = (window.host.sharing_ready() and gpu.sharing(layout, cards), [c.node for c in cards],
+               [(s.id, s.name, gpu.seat_card(layout, cards, s.id)) for s in layout.seats], window.host.sharing_ready())
         if key == seen[0] and not force:
             return
         seen[0] = key
         share.blockSignals(True)
+        share.setEnabled(window.host.sharing_ready())
         share.setChecked(key[0])
         share.blockSignals(False)
         while rows.rowCount():

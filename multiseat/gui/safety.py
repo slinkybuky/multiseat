@@ -50,7 +50,7 @@ def restart_warning(plan):
                     and str(a.data.get("unit", "")).startswith("multiseat-seat")
                     and not a.data["unit"].endswith("-display")
                     and not (a.kind == "start_unit" and a.scope in plan.seats
-                             and plan.seats[a.scope].mode in ("shared", "native"))})
+                             and plan.seats[a.scope].mode == "native")})
     if not units:
         return ""
     return ("These seat displays will start, restart or stop, and open apps there will close:\n\n"

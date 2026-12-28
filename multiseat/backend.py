@@ -66,8 +66,8 @@ def _systemd_run(data: dict[str, Any]) -> list[str]:
                 if not tty.startswith("tty") or not number.isdigit() or not 1 <= int(number) <= 63:
                     raise RuntimeError("Cannot identify the active virtual terminal for seat0")
                 argv.extend([f"--property=TTYPath=/dev/{tty}", f"--setenv=XDG_VTNR={number}"])
-    if data.get("shared_display") or data.get("native_display"):
-        # Do not report success until the host compositor presents a frame.
+    if data.get("native_display"):
+        # Wait for the broker to acquire the connector lease.
         argv.extend(["--property=Type=notify", "--property=TimeoutStartSec=12s",
                      "--property=TimeoutStopSec=2s", "--property=NoNewPrivileges=yes"])
     if data.get("lease_sockets"):
@@ -98,8 +98,6 @@ def _systemd_run(data: dict[str, Any]) -> list[str]:
         argv.extend(["--expand-environment=no", f"--property=SyslogIdentifier={data['unit']}"])
     argv.append("--")
     command = [str(part) for part in data.get("argv") or []]
-    if command and os.path.isfile(f"/opt/multiseat/stack/bin/{command[0]}"):
-        command[0] = f"/opt/multiseat/stack/bin/{command[0]}"  # the patched build
     if data.get("activate_session"):
         from .handoff import ACTIVATE
         argv.extend(["/bin/sh", "-c", ACTIVATE, "multiseat-session"])
@@ -311,7 +309,7 @@ class Executor:
                     blocked_scopes.add(action.scope)
             # The daemon rolls back a failed apply. Don't spend a separate
             # timeout on each seat when a shared prerequisite has failed.
-            if not self.result.ok and (action.data.get("lease_sockets") or action.data.get("shared_display")
+            if not self.result.ok and (action.data.get("lease_sockets")
                                        or action.data.get("native_display")
                                        or action.kind == "grant_lease"
                                        or (action.kind == "write_file" and action.scope == "host")):
@@ -483,10 +481,6 @@ class Executor:
             self.result.add(f"hint: journalctl -u {unit} -b")
             if action.data.get("native_display"):
                 raise RuntimeError(f"Plasma could not lease {action.data['argv'][-1]}. See journalctl -b -u {unit}.")
-            if action.data.get("shared_display"):
-                raise RuntimeError(f"Could not show the guest on {action.data['argv'][-1]}. "
-                                   "Check that the output is enabled on the main Wayland desktop "
-                                   f"and supports layer-shell. See journalctl -b -u {unit}.")
         elif action.data.get("lease_sockets") and not self.dry_run:
             self._wait_leases(unit, action.data["lease_sockets"])
 

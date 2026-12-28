@@ -186,26 +186,56 @@ class GuiTests(unittest.TestCase):
 
         with patch.object(update, "timer_enabled", return_value=True), \
              patch.object(update, "latest", return_value={"tag_name": "v999999.0.0"}), \
-             patch.object(update, "check_and_download", return_value=self.root / "installer"), \
+             patch.object(update, "check_and_download", return_value=self.root / "installer") as download, \
              patch.object(update, "open_installer", side_effect=OSError("denied")) as launch, \
              patch("multiseat.gui.safety.pending", return_value=None):
             window.show()
             page.startup_check()
             finish()
             self.assertIn("Update available", window.tabs.tabText(window.tabs.indexOf(page)))
-            window.tabs.setCurrentWidget(page)
+            self.assertTrue(window.check_updates.isVisible())
+            window.check_updates.click()
             finish()
+            self.assertIs(window.tabs.currentWidget(), page)
+            self.assertFalse(window.check_updates.isVisible())
             self.assertTrue(page.automatic.isChecked())
-            page.check.click()
+            self.assertTrue(page.install.isVisible())
+            download.assert_not_called()
+            launch.assert_not_called()
+            page.install.click()
             finish()
+            self.assertEqual(download.call_args.kwargs["release"]["tag_name"], "v999999.0.0")
             self.assertIn("denied", page.status.text())
             self.assertTrue(window.isVisible())
             self.assertTrue(page.check.isEnabled())
             launch.side_effect = None
-            page.check.click()
+            page.install.click()
             finish()
             launch.assert_called_with(self.root / "installer")
             self.assertFalse(window.isVisible())
+
+    def test_manual_check_never_downloads_or_keeps_stale_updates(self):
+        from unittest.mock import patch
+        from multiseat import update
+        window = self.settings_window()
+        page = window.settings
+        with patch.object(update, "timer_enabled", return_value=False), \
+             patch.object(update, "latest", side_effect=[{"tag_name": "v999999.0.0"},
+                                                        {"tag_name": "v0.0.1"}, OSError("offline")]), \
+             patch.object(update, "download") as download, \
+             patch("multiseat.gui.safety.pending", return_value=None):
+            window.show()
+            self.assertTrue(page.install.isHidden())
+            for button, visible, text in ((window.check_updates, True, "available"),
+                                          (page.check, False, "up to date"),
+                                          (page.check, False, "offline")):
+                button.click()
+                self.assertTrue(window._pool.waitForDone(3000))
+                self.app.processEvents()
+                self.assertEqual(page.install.isVisible(), visible)
+                self.assertIn(text, page.status.text())
+                self.assertTrue(window.isVisible())
+                download.assert_not_called()
 
     def test_live_move_and_rollback_popup(self):
         from unittest.mock import patch
@@ -346,6 +376,8 @@ class GuiTests(unittest.TestCase):
         from multiseat.gui.simple import SimpleWindow, SeatDrop, DeviceLabel, MIME_DEVICE
 
         host = make_host()
+        host.desktop = "KDE"
+        host.tools.update(plasma="/usr/bin/startplasma-wayland", **{"native-kwin": "/opt/multiseat/native/broker"})
         host.cards = [replace(host.cards[0], connected=("card0-DP-1", "card0-DP-2"),
                               connectors=("card0-DP-1", "card0-DP-2"))]
         layout = make_layout()

@@ -25,8 +25,13 @@ def sharing(layout, cards):
     return sum(bool(c.connected) for c in cards) == 1 if layout.share_gpu is None else layout.share_gpu
 
 
-def configure(layout, cards):
+def configure(layout, cards, *, supported=True):
     """Keep the main desktop in control of its GPU, even with guest displays."""
+    if not supported:
+        for seat in layout.enabled_seats():
+            if seat.display_mode == "shared":
+                seat.display_mode = "per_card"
+        return
     if not cards or (layout.share_gpu is None and not sharing(layout, cards)):
         return  # untouched until the user chooses
     seats = layout.enabled_seats()

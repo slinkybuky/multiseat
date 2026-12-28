@@ -1,7 +1,20 @@
 # Shared by the checkout and standalone installers. A pre-provisioned
 # systemd host does not need one of the package managers listed here.
 platform_manager() {
-    local cmd
+    local cmd ID="" ID_LIKE="" distro
+    if [[ -r ${1:-/etc/os-release} ]]; then
+        source "${1:-/etc/os-release}"
+        for distro in "$ID" $ID_LIKE; do
+            case "$distro" in
+                arch|manjaro|cachyos|endeavouros) cmd=pacman ;;
+                debian|ubuntu|linuxmint|pop) cmd=apt-get ;;
+                fedora|rhel|centos|rocky|almalinux) cmd=dnf ;;
+                opensuse*|suse|sles) cmd=zypper ;;
+                *) continue ;;
+            esac
+            if command -v "$cmd" >/dev/null; then echo "$cmd"; return; fi
+        done
+    fi
     for cmd in apt-get dnf zypper pacman; do
         if command -v "$cmd" >/dev/null; then echo "$cmd"; return; fi
     done

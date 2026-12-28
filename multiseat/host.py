@@ -10,12 +10,14 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import socket
+import struct
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
-from .desktops import BASIC, DESKTOPS, main_desktop
+from .desktops import BASIC, DESKTOPS, desktop_key, main_desktop
 from .model import Issue
 
 DRM_ROOT = Path("/sys/class/drm")
@@ -157,6 +159,10 @@ class Host:
     def lease_compositors(self) -> list[str]:
         return [name for name in COMPOSITOR_ORDER if self.lease_capable.get(name)]
 
+    def sharing_ready(self) -> bool:
+        return bool(desktop_key(self.desktop) == "plasma" and self.tools.get("plasma")
+                    and self.tools.get("native-kwin"))
+
     def lease_ready(self) -> bool:
         return bool(self.lease_manager) and bool(self.lease_compositors())
 
@@ -240,8 +246,6 @@ class Host:
 
         if self.lease_manager:
             issues.append(Issue("info", f"drm-lease-manager: {self.lease_manager}."))
-        else:
-            issues.append(Issue("warning", f"drm-lease-manager not found. Dedicated DRM leases need it. {DRM_LEASE_BUILD_HINT}"))
 
         if self.lease_manager and not self.lease_compositors():
             issues.append(Issue(
@@ -256,11 +260,11 @@ class Host:
             issues.append(Issue("info", f"Audio: {self.audio_server}."))
 
         free_cards = len(self.cards)
-        if seats > free_cards and not self.lease_ready() and not self.tools.get("multiseat-display"):
+        if seats > free_cards and not self.lease_ready() and not self.sharing_ready():
             issues.append(Issue(
                 "warning",
                 f"{seats} seats need {seats} GPUs, but only {free_cards} card(s) are available and "
-                "DRM leasing is not ready. Add a GPU/USB display adapter, or set up DRM lease mode.",
+                "native sharing is unavailable. Use a separate GPU for each seat.",
             ))
         if self.escalation is None and not self.is_root:
             issues.append(Issue("error", "No pkexec or sudo found; the GUI cannot apply changes."))
@@ -345,6 +349,32 @@ def _probe_lease(path: str, run: Callable[[list[str]], str]) -> bool:
         return False
 
 
+def active_kwin(run, base=Path("/opt/multiseat/native")):
+    """A saved layout or an installed Plasma binary alone cannot grant a lease."""
+    if not (base / "launcher.env").is_file() or not os.access(base / "broker", os.X_OK):
+        return False
+    try:
+        sid = run(["loginctl", "show-seat", "seat0", "-p", "ActiveSession", "--value"]).strip()
+        if not re.fullmatch(r"[a-zA-Z0-9_]+", sid):
+            return False
+        query = ["loginctl", "show-session", sid, "--value", "-p"]
+        if run([*query, "Type"]).strip() != "wayland":
+            return False
+        uid = run([*query, "User"]).strip()
+        if not uid.isdecimal():
+            return False
+        # No request is sent. Only the privileged broker may request a lease.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
+            peer.settimeout(0.3)
+            peer.connect(f"\0multiseat-kwin-{uid}")
+            pid, owner, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if owner != int(uid) or not os.path.samefile(f"/proc/{pid}/exe", base / "bin/kwin_wayland"):
+                return False
+        return subprocess.run(["sha256sum", "--status", "-c", base / "stock.sha256"], timeout=3).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def detect(
     *,
     which: Callable[[str], str | None] = shutil.which,
@@ -372,15 +402,11 @@ def detect(
 
     tools: dict[str, str | None] = {}
     for name in (*BASIC, "loginctl", "systemctl", "udevadm",
-                 "pactl", "wpctl", "multiseat-display", "drm-lease-manager", "pkexec", "sudo"):
+                 "pactl", "wpctl", "drm-lease-manager", "pkexec", "sudo"):
         tools[name] = which(name)
 
     for name, (argv, _, _) in DESKTOPS.items():
         tools[name] = which(argv[0])
-
-    broker = "/opt/multiseat/native/broker"
-    if os.access(broker, os.X_OK):
-        tools["native-kwin"] = broker
 
     desktop = ""
     if tools["loginctl"]:
@@ -390,6 +416,9 @@ def detect(
             pass
     if not desktop and os.environ.get("XDG_SEAT", "seat0") == "seat0":
         desktop = os.environ.get("XDG_CURRENT_DESKTOP") or os.environ.get("XDG_SESSION_DESKTOP", "")
+
+    if desktop_key(desktop) == "plasma" and tools["loginctl"] and active_kwin(run):
+        tools["native-kwin"] = "/opt/multiseat/native/broker"
 
     package_manager = None
     for candidate in PACKAGE_MANAGERS:

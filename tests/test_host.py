@@ -186,7 +186,7 @@ class DetectTests(unittest.TestCase):
         host = self.host()
         messages = [issue.message for issue in host.checks(1)]
         self.assertTrue(any("No supported compositor" in message for message in messages))
-        self.assertTrue(any("drm-lease-manager not found" in message for message in messages))
+        self.assertFalse(any("drm-lease-manager not found" in message for message in messages))
 
     def test_checks_warn_when_not_enough_gpus(self) -> None:
         host = self.host(lease_capable={"weston": False})

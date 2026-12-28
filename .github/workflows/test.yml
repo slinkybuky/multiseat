@@ -21,3 +21,42 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       version: ${{ inputs.version || '' }}
+
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {image: 'debian:stable-slim', manager: apt-get}
+          - {image: 'ubuntu:24.04', manager: apt-get}
+          - {image: 'fedora:latest', manager: dnf}
+          - {image: 'opensuse/tumbleweed:latest', manager: zypper}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check distribution detection, package and update paths
+        env:
+          IMAGE: ${{ matrix.image }}
+          MANAGER: ${{ matrix.manager }}
+        run: |
+          docker run --rm -e MANAGER -v "$PWD:/src:ro" -w /src "$IMAGE" bash -eu -c '
+            source packaging/platform.sh
+            test "$(platform_manager)" = "$MANAGER"
+            case "$MANAGER" in
+              apt-get) apt-get update -qq && apt-get install -y --no-install-recommends python3 tar gzip ;;
+              dnf) dnf -y install python3 tar gzip ;;
+              zypper) zypper --non-interactive install python3 tar gzip ;;
+            esac
+            python3 -B -m unittest tests.test_portability tests.test_auto_update tests.test_release_update.UpgradeSafetyTests tests.test_plasma_install.UpgradeAndGuestTests
+            mkdir /tmp/build
+            cp -r LICENSE README.md multiseat *.py *.sh packaging native /tmp/build/
+            cd /tmp/build
+            bash packaging/portable.sh
+            tar -xzf dist/multiseat-linux-source.tar.gz -C /tmp
+            cd /tmp/multiseat
+            python3 multiseat_main.py --version
+            bash -n install.sh
+          '

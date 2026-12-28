@@ -65,7 +65,10 @@ fi
 echo "removing files"
 rm -f /etc/systemd/system/multiseat.service /etc/systemd/system/multiseatd.service \
   /etc/sudoers.d/90-multiseat-guests /usr/share/applications/multiseat.desktop /usr/local/bin/multiseat /usr/local/bin/multiseat-gui /etc/xdg/autostart/multiseat-confirm.desktop
-rm -f /usr/share/wayland-sessions/plasma-multiseat.desktop
+if [[ -f $OPT/integration.sh ]]; then
+  source "$OPT/integration.sh"
+  plasma_integration "" disable "$OPT" || echo "Preserved locally modified Plasma configuration"
+fi
 rm -rf $OPT /etc/multiseat /run/multiseat /run/multiseatd
 groupdel multiseat-guests 2>/dev/null; groupdel multiseat 2>/dev/null
 systemctl daemon-reload

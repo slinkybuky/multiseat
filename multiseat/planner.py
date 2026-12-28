@@ -212,8 +212,6 @@ def effective_mode(seat: Seat, default_mode: str) -> str:
 def choose_compositor(seat: Seat, host: Host, mode: str, hint: str = "") -> str | None:
     if mode == "native":
         return "plasma" if host.tools.get("plasma") else None
-    if mode == "shared":
-        return "labwc" if host.tools.get("labwc") else None
     if seat.compositor != "auto":
         name = seat.compositor
         if not host.tools.get(name):
@@ -298,10 +296,14 @@ def build_plan(
 
     default_mode = plan.mode
     seat_modes = {seat.id: effective_mode(seat, default_mode) for seat in enabled}
-    if desktop_key(host.desktop or layout.desktop_hint) == "plasma":
-        seat_modes = {sid: "native" if mode == "shared" else mode for sid, mode in seat_modes.items()}
+    for sid, policy in seat_modes.items():
+        if policy == "shared":
+            seat_modes[sid] = "native"
+            if not host.sharing_ready():
+                issues.append(Issue("error", "Sharing requires an active Multiseat integration on Plasma Wayland. "
+                                    "Log out and back in after installing, or assign a separate GPU.", sid))
     managed_modes = {seat_modes[seat.id] for seat in enabled if seat.managed}
-    if managed_modes in ({"shared"}, {"native"}):
+    if managed_modes == {"native"}:
         plan.mode = next(iter(managed_modes))
     elif len(managed_modes) > 1:
         plan.mode = "mixed"
@@ -376,7 +378,7 @@ def build_plan(
 
         compositor = choose_compositor(seat, host, seat_mode, layout.desktop_hint)
         main_desktop = host.desktop or layout.desktop_hint
-        if (seat_mode != "shared" and compositor and not seat.is_main() and seat.compositor == "auto"
+        if (compositor and not seat.is_main() and seat.compositor == "auto"
                 and seat.shell == "desktop" and main_desktop and desktop_key(main_desktop) != compositor):
             reason = ("shared GPU requires a lease-capable compositor"
                       if seat_mode == "lease" else "no matching Wayland launcher")
@@ -411,17 +413,12 @@ def build_plan(
             ))
         wanted = sorted(monitor_cards)[0] if monitor_cards else ""
 
-        if seat_mode in ("shared", "native"):
+        if seat_mode == "native":
             main = layout.seat("seat0")
             if not main or main.managed or not main.enabled or seat.is_main() or not main_outputs:
                 issues.append(Issue("error", "Keep a monitor on the running main desktop.", seat.id))
             if main and not main.account_name:
                 issues.append(Issue("error", "The main desktop needs a login account.", seat.id))
-            if seat_mode == "native" and not host.tools.get("native-kwin"):
-                issues.append(Issue("error", "Native Plasma sharing requires the Multiseat KWin 6.8.0–6.8.4 integration. "
-                                    "Install it and log in to Plasma (Multiseat).", seat.id))
-            if seat_mode == "shared" and not host.tools.get("multiseat-display"):
-                issues.append(Issue("error", "Install the updated Multiseat display helper before sharing.", seat.id))
             if len(monitors) != 1 or not wanted:
                 issues.append(Issue("error", "Choose one monitor for each shared guest.", seat.id))
             if not any("Keyboard" in d.kind or "Mouse" in d.kind or "Touch" in d.kind for d in inputs):
@@ -536,11 +533,7 @@ def build_plan(
             "XDG_SESSION_CLASS": "user",
             "MULTISEAT_SEAT": seat.id,
         }
-        if seat_mode == "shared":
-            # No host Wayland connection or KMS device in the guest session.
-            env.update(WLR_BACKENDS="headless,libinput", WLR_HEADLESS_OUTPUTS="1",
-                       WLR_RENDERER="pixman", LIBSEAT_BACKEND="logind")
-        elif seat_mode == "lease":
+        if seat_mode == "lease":
             env["DRM_LEASE"] = f"{seat.id}-{card or 'card0'}"
             env["DLM_RUNTIME_PATH"] = str(host.lease_dir / card)
         elif compositor in DESKTOPS:
@@ -560,9 +553,6 @@ def build_plan(
         if seat_mode == "native":
             argv = ["/opt/multiseat/native/session", seat.id, card]
         apps = parse_apps(seat)
-        if seat_mode == "shared" and not apps:
-            # An unconfigured Labwc desktop otherwise starts as a blank screen.
-            apps = [["/usr/bin/weston-terminal"]]
         seat_plan = SeatPlan(
             seat_id=seat.id, name=seat.name, account=account, account_mode=seat.account_mode,
             compositor=compositor, shell=seat.shell, managed=True, card=card,
@@ -574,8 +564,7 @@ def build_plan(
             "account_mode": seat.account_mode,
             "compositor": compositor,
             "shell": seat.shell,
-            # Retargeting a shared output only restarts its presenter.
-            "connectors": [] if seat_mode == "shared" else sorted(connectors),
+            "connectors": sorted(connectors),
             "card": card,
             "mode": seat_mode,
             "argv": argv,
@@ -698,7 +687,7 @@ def build_plan(
 
         if seat_plan.argv and seat_plan.compositor != "none":
             if (seat_plan.mode == "native" and seat_plan.connectors and layout.seat("seat0")
-                    and host.tools.get("native-kwin")):
+                    and host.sharing_ready()):
                 unit = f"{seat_plan.unit}-display"
                 output = seat_plan.connectors[0].removeprefix(f"{seat_plan.card}-")
                 plan.actions.append(Action(
@@ -710,7 +699,7 @@ def build_plan(
                           "part_of": seat_plan.unit},
                 ))
             compositor_env = dict(seat_plan.env)
-            activate = seat_id != "seat0" and seat_plan.mode in ("per_card", "shared", "native")
+            activate = seat_id != "seat0" and seat_plan.mode in ("per_card", "native")
             if activate:
                 compositor_env["LIBSEAT_BACKEND"] = "logind"
                 if seat_plan.compositor in DESKTOPS:
@@ -735,27 +724,13 @@ def build_plan(
                     "user": seat_plan.account,
                     "env": compositor_env,
                     "activate_session": activate,
-                    "restart": "no" if seat_plan.mode in ("shared", "native") else "always",
+                    "restart": "no" if seat_plan.mode == "native" else "always",
                     "restart_flag": True,
                 },
             ))
             if seat_plan.mode == "native":
                 plan.actions[-1].data["after"] = f"{seat_plan.unit}-display"
-            if seat_plan.mode == "shared" and seat_plan.connectors and layout.seat("seat0"):
-                unit = f"{seat_plan.unit}-display"
-                output = seat_plan.connectors[0].removeprefix(f"{seat_plan.card}-")
-                plan.actions.append(Action(
-                    key=f"unit:{unit}", kind="start_unit", scope=seat_id,
-                    summary=f"Show {seat_plan.name} on {output} without restarting the desktop",
-                    data={"unit": unit, "user": "root", "shared_display": True,
-                          "argv": [host.tools.get("multiseat-display"), layout.seat("seat0").account_name,
-                                   seat_plan.account, next(iter(main_outputs), ""), output],
-                          "part_of": seat_plan.unit, "after": seat_plan.unit},
-                ))
             app_env = dict(seat_plan.env, WAYLAND_DISPLAY="wayland-0")
-            if seat_plan.mode == "shared":
-                for key in ("WLR_BACKENDS", "WLR_HEADLESS_OUTPUTS", "WLR_RENDERER", "LIBSEAT_BACKEND"):
-                    app_env.pop(key, None)
             for index, app in enumerate(seat_plan.apps, start=1):
                 unit = f"{seat_plan.unit}-app{index}"
                 plan.actions.append(Action(
@@ -806,11 +781,6 @@ def filter_plan(plan: Plan, state: dict[str, Any] | None) -> Plan:
 
     actions: list[Action] = []
     for action in plan.actions:
-        if action.data.get("shared_display") and not changed.get(action.scope):
-            previous = previous_seats.get(action.scope) or {}
-            if previous.get("connectors") != plan.seats[action.scope].connectors:
-                actions.append(action)
-            continue
         if action.kind in ("start_unit", "reset_home", "ensure_user", "wait_path", "grant_lease"):
             if action.scope in plan.seats and not changed.get(action.scope):
                 continue

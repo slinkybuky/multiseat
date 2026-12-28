@@ -131,6 +131,8 @@ class SimpleWindow(MainWindow):
         title.setObjectName("Title")
         header.addWidget(title)
         header.addStretch()
+        self.check_updates = self._button("Check for updates", self._check_updates)
+        header.addWidget(self.check_updates)
         header.addWidget(self._button("+ Add seat", self._add_empty_seat))
         page.addLayout(header)
         self._live_timer = QTimer(self)
@@ -149,6 +151,8 @@ class SimpleWindow(MainWindow):
         self.tabs.addTab(self.offline, "Disconnected")
         self.settings = SettingsPage(self)
         self.tabs.addTab(self.settings, "Settings")
+        self.tabs.currentChanged.connect(
+            lambda _: self.check_updates.setVisible(self.tabs.currentWidget() is not self.settings))
         self.live = self.settings.live
         self.live.toggled.connect(self._live_timer.stop)
         self.settings.displays.toggled.connect(self._live_timer.stop)
@@ -232,6 +236,8 @@ class SimpleWindow(MainWindow):
                 for i in self.plan.errors]
 
     def _refresh(self):
+        if not self.host.sharing_ready():
+            gpu.configure(self.layout, self.host.cards, supported=False)
         self.layout.desktop_hint = desktop_key(self.host.desktop) or self.layout.desktop_hint
         self.plan = build_plan(self.layout, self.host)
         if not self._busy:
@@ -239,7 +245,7 @@ class SimpleWindow(MainWindow):
             self.message.setText("Before you can apply:\n• " + "\n• ".join(problems) if problems
                                  else "Drag devices between seats. Confirm changes within 60 seconds or the previous layout returns.")
         key = (self.layout.share_gpu, tuple((c.node, c.driver) for c in self.host.cards),
-               self.host.desktop, tuple(self.host.compositors), tuple(self.host.lease_compositors()),
+               self.host.desktop, self.host.sharing_ready(), tuple(self.host.compositors), tuple(self.host.lease_compositors()),
                tuple((s.seat_id, s.mode, s.compositor, s.account) for s in self.plan.seats.values()),
                tuple((s.id, s.name, s.enabled, s.compositor, s.display_mode, tuple(s.apps)) for s in self.layout.seats),
                tuple((d.id, d.name, d.kind, d.seat_id, d.connected,
@@ -248,6 +254,10 @@ class SimpleWindow(MainWindow):
         if key != self._drawn:
             self._drawn = key
             QTimer.singleShot(0, self._draw)  # not while a drop-down is still emitting
+
+    def _check_updates(self):
+        self.tabs.setCurrentWidget(self.settings)
+        self.settings.check_now()
 
     def _button(self, text, action):
         button = QPushButton(text)
@@ -301,7 +311,9 @@ class SimpleWindow(MainWindow):
         panel = QGroupBox("Seat layout")
         controls = QVBoxLayout(panel)
         share = QCheckBox("Share the GPU without restarting the main desktop")
-        share.setChecked(gpu.sharing(self.layout, self.host.cards))
+        supported = self.host.sharing_ready()
+        share.setEnabled(supported)
+        share.setChecked(supported and gpu.sharing(self.layout, self.host.cards))
         share.toggled.connect(self._set_sharing)
         controls.addWidget(share)
         if "KDE" in self.host.desktop.upper() and (plasma.enabled() or
@@ -309,10 +321,8 @@ class SimpleWindow(MainWindow):
             label = ("Restore all GPUs to Plasma at next login" if plasma.enabled() else
                      f"Use only {main.node} ({main.driver}) for Plasma at next login…")
             controls.addWidget(self._button(label, self._plasma_gpu))
-        if self.host.tools.get("native-kwin"):
-            share.setToolTip("Choose Plasma (Multiseat) at login to lend each guest a physical monitor.")
-        else:
-            share.setToolTip("Shared guests use a fullscreen Labwc display inside the main desktop.")
+        share.setToolTip("Each guest uses a separate monitor on the main GPU." if supported else
+                         "Only dedicated GPUs are available. Sharing needs the Plasma Wayland integration.")
         seat_row = QHBoxLayout()
         for seat in self.layout.seats:
             target = SeatDrop(seat)
@@ -334,8 +344,8 @@ class SimpleWindow(MainWindow):
                     elif self.host.desktop and desktop_key(self.host.desktop) != planned.compositor:
                         auto = "Fallback"
                     auto += f" · {resolved}"
-                if planned.mode in ("shared", "native"):
-                    auto = "Native display · Plasma" if planned.mode == "native" else "Shared display · Labwc"
+                if planned.mode == "native":
+                    auto = "Native display · Plasma"
                     choices.setEnabled(False)
                 choices.addItem(auto, "auto")
                 for key in self.host.compositors:
@@ -343,7 +353,7 @@ class SimpleWindow(MainWindow):
                         choices.addItem(COMPOSITOR_LABELS[key], key)
                 if choices.findData(seat.compositor) < 0:
                     choices.addItem(f"{seat.compositor} (unavailable)", seat.compositor)
-                choices.setCurrentIndex(0 if planned.mode in ("shared", "native") else choices.findData(seat.compositor))
+                choices.setCurrentIndex(0 if planned.mode == "native" else choices.findData(seat.compositor))
                 choices.setAccessibleName(f"Desktop for {seat.name}")
                 choices.activated.connect(
                     lambda index, s=seat, box=choices: self._set_desktop(s, box.itemData(index)))
@@ -430,7 +440,7 @@ class SimpleWindow(MainWindow):
             self._touch()
 
     def _touch(self):
-        gpu.configure(self.layout, self.host.cards)
+        gpu.configure(self.layout, self.host.cards, supported=self.host.sharing_ready())
         self._live_timer.stop()
         self._autosave.start()
         self._refresh()
@@ -515,7 +525,7 @@ class SimpleWindow(MainWindow):
             QMessageBox.information(self, "Not ready yet", "\n".join(self._problems()))
             return
         for action in self.plan.actions:
-            if (action.data.get("shared_display") or action.data.get("native_display")) and self.screen().name() == action.data["argv"][-1]:
+            if action.data.get("native_display") and self.screen().name() == action.data["argv"][-1]:
                 QMessageBox.information(self, "Keep the confirmation visible",
                                         f"Move Multiseat to {action.data['argv'][-2]} before applying "
                                         "so you can confirm the new layout.")

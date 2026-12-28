@@ -12,9 +12,13 @@ def main():
     payload = os.path.join(getattr(sys, "_MEIPASS", ""), "payload")
     if args == ["--export-package"]:
         import shutil
-        for name in ("app.tar.gz", "stack.tar.gz", "uninstall.sh"):
+        for name in ("app.tar.gz", "uninstall.sh"):
             shutil.copyfile(os.path.join(payload, name), name)
         return 0
+    if args == ["--check"]:
+        env = dict(os.environ)
+        env.pop("LD_LIBRARY_PATH", None)
+        return subprocess.call(["bash", os.path.join(payload, "install.sh"), "--check"], env=env)
     graphical = os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")
     if "--cli" in args:
         args.remove("--cli")

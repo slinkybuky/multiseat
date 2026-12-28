@@ -30,6 +30,8 @@ class GuestTests(unittest.TestCase):
         def run(argv):
             if argv == ["loginctl", "show-seat", "seat0", "-p", "ActiveSession", "--value"]:
                 return "25\n"
+            if argv == ["loginctl", "show-session", "25", "--value", "-p", "Type"]:
+                return "x11\n"
             self.assertEqual(argv, ["loginctl", "show-session", "25", "-p", "Desktop", "--value"])
             return "KDE\n"
 
@@ -56,6 +58,21 @@ class GuestTests(unittest.TestCase):
         self.guest.compositor = "auto"
         self.host.desktop = "/tmp/untrusted"
         self.assertEqual(choose_compositor(self.guest, self.host, "per_card"), "weston")
+
+    def test_dedicated_nvidia_guest_does_not_require_host_integration(self):
+        for distro, manager in (("arch", "pacman"), ("debian", "apt-get"),
+                                ("fedora", "dnf"), ("opensuse", "zypper")):
+            self.host.distro_id = distro
+            self.host.package_manager = manager
+            for desktop in ("KDE", "GNOME", "Hyprland", "niri", "XFCE", "unknown"):
+                with self.subTest(distro=distro, desktop=desktop):
+                    self.host.desktop = desktop
+                    plan = build_plan(self.layout.copy(), self.host)
+                    self.assertTrue(plan.ok, plan.errors)
+                    self.assertFalse(plan.seats["seat0"].managed)
+                    self.assertEqual(plan.seats["seat1"].card, "card1")
+                    self.assertEqual(plan.seats["seat1"].mode, "per_card")
+                    self.assertFalse(any(a.data.get("native_display") for a in plan.actions))
 
     def test_guest_auto_login_and_policy(self):
         self.guest.account_name = "root"

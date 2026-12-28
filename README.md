@@ -61,15 +61,18 @@ own keyboard and mouse to each guest. Apply from the monitor you will keep.
 
 #### Native Plasma sharing (experimental)
 
-The installer recognizes **KWin 6.8.0 through 6.8.4**. The patch has been
-applied to each matching upstream source archive. Only 6.8.4 has been
-compiled and started locally. It builds a private KWin
-under `/opt/multiseat/native` or reuses a matching build. The first build
-requires internet access and can take several minutes. The installer adds
-**Plasma (Multiseat)** to the login screen and leaves stock Plasma available.
-Log out once and choose that session. It uses a temporary systemd user
-override for this login. Uninstall removes the private files and login entry.
-Log out to finish unloading a running private compositor.
+The standalone and source installers recognize KWin **6.8.0 through 6.8.4**
+with the standard KWin systemd wrapper. The patch applies to those sources.
+Only 6.8.4 has been built and started locally. The installer builds or
+reuses a private KWin under `/opt/multiseat/native`. The first build may
+require internet access and several minutes.
+
+**Log out once, then sign back into your normal Plasma Wayland session.**
+A systemd user service override selects the private build for Multiseat
+members on seat0. The distro's KWin binaries and Plasma login entry stay
+intact. The installer removes the old separate Multiseat login entry.
+Uninstall removes the override and private files. Log out to finish
+unloading the running compositor.
 
 Plasma checks the selected outputs before moving input. The main KWin
 removes the guest monitor from its desktop and requests an atomic DRM
@@ -80,29 +83,23 @@ Moving inputs keeps both desktops running. Changing the guest monitor
 restarts that guest and may clear its temporary home. Save work first.
 
 Driver support is required. Physical handoff is experimental, including on
-NVIDIA. Leave the confirmation timer enabled. If a lease fails, inspect
+NVIDIA. The host waits for pending display changes and checks that the kernel
+has detached the guest monitor before granting the lease. Keep the confirmation timer enabled. It restores the layout
+but cannot recover a stalled display driver. If a lease fails, inspect
 `journalctl -b -u multiseat-seat1-display` and
-`journalctl -b -t multiseat-seat1`. Choose regular Plasma at login for
-recovery. A change to the stock KWin binaries disables the private launcher
-until a compatible build is installed. Other KWin versions need a separately
-tested patch. Plasma sharing reports an error if the integration is missing.
+`journalctl -b -t multiseat-seat1`. To force stock KWin for your next login, run
+`mkdir -p ~/.config/multiseat && touch ~/.config/multiseat/stock-kwin`.
+Remove that file to opt back in. A stock KWin update or a compositor crash
+also selects stock KWin on restart. Reinstall after an update to rebuild the
+integration. Other desktop sessions only support separate GPUs. Weston
+and Labwc can still be used as installed guest compositors.
 
-#### Fullscreen sharing on other Wayland desktops
-
-The helper checks the output names and Wayland protocols before moving input.
-It waits for the first frame callback before reporting startup success.
-The main desktop must support layer-shell and viewporter. It keeps control of
-all shared monitors. Each guest runs Labwc with a software-rendered headless
-output (typically 1280×720) scaled to its monitor. A terminal opens if no
-startup apps are configured. Moving the guest between outputs keeps its apps
-running. The main pointer and windows can still move onto the guest monitor,
-and locking or ending the main session affects guest visibility. This mode
-copies frames through CPU memory and can limit game performance. The helper
-needs the main user logged in when applying the layout.
-
-To test monitor switching without touching physical outputs, run
-`python tests/shared_smoke.py` as a normal user with the build dependencies,
-Labwc and weston-simple-shm installed.
+On shared NVIDIA seats with Xwayland installed, the guest Plasma application
+menu launches Google Chrome and Opera GX through Xwayland to avoid Chromium
+Wayland/Vulkan hangs. The overrides last for the session and preserve URL
+arguments and private windows. Existing explicit Ozone choices take priority.
+Set `MULTISEAT_BROWSER_BACKEND=wayland` in the guest session environment
+before startup to skip the workaround.
 
 ### One GPU per seat (`per_card`, the default)
 
@@ -173,6 +170,15 @@ always win over the default.
 
 ## Install on systemd Linux
 
+The release provides a graphical x86-64 installer and a portable Bash installer
+that reads the distribution ID and uses system Python. Check the prerequisites
+and install from the downloaded file with
+
+```sh
+bash multiseat-linux.sh --check
+bash multiseat-linux.sh
+```
+
 Use the source archive on a different architecture or when the standalone
 binary needs newer system libraries. Extract it and check the local runtime
 without changing anything.
@@ -195,11 +201,11 @@ bash install.sh --check
   dependencies for the matching KWin source first, including CMake, Ninja,
   curl and a C++23 compiler. Check the installer log for the private build
   result. If unavailable, dedicated seats can still use system compositors.
-  Choose **Plasma (Multiseat)** at login after a successful build.
+  Sign back into your usual Plasma Wayland session after a successful build.
 
 The installer has package commands for pacman, apt-get, dnf and zypper.
 On other systems provision the prerequisites listed by the check and add
-`--no-packages`. This also skips the private Arch compositor stack. Non-Arch
+`--no-packages`. Weston is requested only when no supported guest launcher is installed. Non-Arch
 dependencies are kept on uninstall. Source installs should be updated by
 rerunning the source installer. Remove with `sudo bash /opt/multiseat/uninstall.sh`.
 
@@ -481,7 +487,7 @@ On a dedicated GPU, **Follow main desktop** asks logind which desktop is
 active on seat0. It recognizes KDE Plasma, GNOME, Hyprland, niri, labwc,
 Sway, Weston and Cage. The last recognized choice is saved for startup
 before the main login. If a matching launcher is unavailable, the seat card
-shows the fallback. Shared guests use Plasma on supported KDE systems and Labwc on other desktops. Dedicated DRM leases
+shows the fallback. Native sharing needs an active, supported Plasma Wayland session. Dedicated DRM leases
 require a lease-capable compositor.
 
 Extra seats automatically sign in through PAM using separate temporary
@@ -500,7 +506,11 @@ guest sessions and delete their temporary accounts.
 
 ### Automatic updates
 
-In **Settings → Updates**, choose **Check for updates** to download a newer
+Choose **Check for updates** on the home screen or in **Settings → Updates**.
+Both show the result in Settings. Checking reads release information only.
+Stop extra seats before installing an update. If KWin cannot be rebuilt,
+the installer preserves the existing integration and reports the failure.
+If a newer version is available, choose **Update** to download that version's
 standalone installer. Multiseat verifies the checksum, opens the installer,
 and closes the editor. The next normal editor launch removes the downloaded
 file from `$XDG_CACHE_HOME/multiseat/updates` (normally under `~/.cache`).

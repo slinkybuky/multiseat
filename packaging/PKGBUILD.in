@@ -5,9 +5,9 @@ pkgdesc="Several independent Wayland desktops on one computer"
 arch=('x86_64')
 url="https://github.com/@REPO@"
 license=('GPL-2.0-only')
-depends=(sudo polkit acl weston labwc libdrm libinput wayland libxkbcommon pixman seatd hwdata
-         libdisplay-info libliftoff mesa libxml2 cairo pango glib2 librsvg libpng xorg-xwayland
-         xcb-util-wm xcb-util-renderutil xcb-util-cursor pipewire pipewire-pulse wireplumber bluez-utils)
+depends=(sudo polkit acl python systemd)
+optdepends=('plasma-workspace: Plasma guest sessions' 'gnome-session: GNOME guest sessions'
+            'weston: fallback for hosts without a supported guest desktop')
 options=(!strip)
 install=multiseat.install
 source=("multiseat-setup-$pkgver::$url/releases/download/v$pkgver/multiseat-setup")
@@ -24,7 +24,6 @@ package() {
   mkdir -p "$pkgdir"/opt/multiseat/app "$pkgdir"/usr/bin "$pkgdir"/usr/lib/systemd/system "$pkgdir"/usr/lib/sysusers.d \
     "$pkgdir"/usr/share/applications "$pkgdir"/etc/xdg/autostart "$pkgdir"/etc/sudoers.d
   tar -C "$pkgdir"/opt/multiseat/app -xzf "$srcdir"/app.tar.gz
-  tar -C "$pkgdir"/opt/multiseat -xzf "$srcdir"/stack.tar.gz
   install -m755 "$srcdir/uninstall.sh" "$pkgdir"/opt/multiseat/
   BIN=/opt/multiseat/app/multiseat/multiseat
   ln -s $BIN "$pkgdir"/usr/bin/multiseat; ln -s $BIN "$pkgdir"/usr/bin/multiseat-gui

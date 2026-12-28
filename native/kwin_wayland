@@ -1,0 +1,19 @@
+#!/bin/sh
+# Invoked by KDE's normal kwin_wayland_wrapper. Keep the modified PATH local
+# to the launcher, so KWin's children use distribution tools.
+base=/opt/multiseat/native
+export PATH=/usr/local/bin:/usr/bin:/bin
+stock=/usr/bin/kwin_wayland
+if [ -n "${MULTISEAT_LEASE:-}" ]; then
+    # A guest must never fall back to opening the whole card.
+    sha256sum --status -c "$base/stock.sha256" || exit 1
+    exec "$base/bin/kwin_wayland" "$@"
+fi
+if [ "${XDG_SEAT:-seat0}" != seat0 ] || [ "${KWIN_RESTART_COUNT:-0}" != 0 ] ||
+   [ -e "$HOME/.config/multiseat/stock-kwin" ] ||
+   ! id -nG | tr ' ' '\n' | grep -qx multiseat ||
+   ! sha256sum --status -c "$base/stock.sha256" ||
+   ! "$base/bin/kwin_wayland" --version >/dev/null 2>&1; then
+    exec "$stock" "$@"
+fi
+exec "$base/bin/kwin_wayland" "$@"

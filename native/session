@@ -1,17 +1,19 @@
 #!/bin/bash
-# Override only the current user's KWin launcher, for the life of this login.
+# Guest only. The main account uses the normal Plasma login.
 set -eu
 base=/opt/multiseat/native
+[[ $# == 2 && $1 =~ ^seat[1-9][0-9]*$ && $2 =~ ^card[0-9]+$ ]] || exit 1
 if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} && -S ${XDG_RUNTIME_DIR:?}/bus ]]; then
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 fi
 if ! sha256sum --status -c "$base/stock.sha256"; then
     echo "KWin changed. Rebuild Multiseat's Plasma session." >&2
-    [[ $# == 0 ]] || exit 1
-    exec /usr/bin/startplasma-wayland
+    exit 1
 fi
 dir=${XDG_RUNTIME_DIR:?}/systemd/user/plasma-kwin_wayland.service.d
-file=$dir/90-multiseat.conf
+# /etc/systemd/user takes precedence over XDG_RUNTIME_DIR for identical
+# drop-in names. Keep the guest lease separate from the host launcher.
+file=$dir/95-multiseat-guest.conf
 mkdir -p "$dir"
 if systemctl --user is-active --quiet plasma-kwin_wayland.service; then
     echo "A Plasma compositor is already running for this account" >&2
@@ -28,14 +30,21 @@ trap cleanup EXIT
     if [[ ${XDG_SESSION_ID:-} =~ ^[0-9a-zA-Z]+$ ]]; then
         echo "Environment=XDG_SESSION_ID=$XDG_SESSION_ID"
     fi
-    if [[ $# != 0 ]]; then
-        [[ $1 =~ ^seat[1-9][0-9]*$ && $2 =~ ^card[0-9]+$ ]] || exit 1
-        # A temporary guest has no monitor-control permissions. Skip DDC
-        # enumeration and the splash overlay while its desktop initializes.
-        systemctl --user set-environment POWERDEVIL_NO_DDCUTIL=1
-        /usr/bin/kwriteconfig6 --file ksplashrc --group KSplash --key Engine none
-        echo "Environment=MULTISEAT_LEASE=$1 KWIN_DRM_DEVICES=/dev/dri/$2"
-    fi
+    # A temporary guest has no monitor-control permissions. Skip DDC
+    # enumeration and the splash overlay while its desktop initializes.
+    systemctl --user set-environment POWERDEVIL_NO_DDCUTIL=1
+    /usr/bin/kwriteconfig6 --file ksplashrc --group KSplash --key Engine none
+    echo "Environment=MULTISEAT_LEASE=$1 KWIN_DRM_DEVICES=/dev/dri/$2"
 } >"$file"
 systemctl --user daemon-reload
+environment=$(systemctl --user show plasma-kwin_wayland.service -p Environment --value)
+if [[ " $environment " != *" MULTISEAT_LEASE=$1 "* || " $environment " != *" KWIN_DRM_DEVICES=/dev/dri/$2 "* ]]; then
+    echo "seat startup: systemd did not load the guest KWin lease settings for $1 on $2" >&2
+    exit 1
+fi
+if [[ -r $base/guest-browsers.sh ]]; then
+    source "$base/guest-browsers.sh"
+    driver=$(readlink "/sys/class/drm/$2/device/driver" || :)
+    guest_browsers "${driver##*/}"
+fi
 /usr/bin/startplasma-wayland

@@ -121,7 +121,7 @@ def _check_displays(plan, started, since=None):
     """Wait for the actual compositor, not just systemd-run's exit status."""
     from .seats import drm_owner
     targets = [s for s in plan.seats.values() if s.managed and
-               (s.unit in started or s.mode in ("per_card", "shared", "native"))]
+               (s.unit in started or s.mode in ("per_card", "native"))]
     if not targets:
         return []
     since = time.time() if since is None else since
@@ -143,10 +143,6 @@ def _check_displays(plan, started, since=None):
                 continue
             if seat.mode == "native" and not _running(f"{seat.unit}-display"):
                 return [f"{seat.name}: Plasma lease ended. See journalctl -b -u {seat.unit}-display"]
-            if seat.mode == "shared":
-                if not _running(f"{seat.unit}-display"):
-                    return [f"{seat.name}: shared display disconnected. See journalctl -b -u {seat.unit}-display"]
-                continue
             # Leased displays share the manager's card, not its logind seat.
             if seat.mode == "per_card":
                 owner = drm_owner(seat.card)
@@ -259,8 +255,6 @@ def execute(verb: str, payload: dict[str, Any], *, dry_run: bool = False) -> dic
                     del state["seats"][sid]
                 elif seat.mode == "native" and not _running(f"{seat.unit}-display"):
                     del state["seats"][sid]
-                elif seat.mode == "shared" and not _running(f"{seat.unit}-display"):
-                    state["seats"][sid]["connectors"] = []
     filtered = plan if verb in ("boot", "teardown") else filter_plan(plan, state)
     executor = Executor(host, dry_run=False)
     from . import session
@@ -280,13 +274,7 @@ def execute(verb: str, payload: dict[str, Any], *, dry_run: bool = False) -> dic
                     helper, _, *args = action.data["argv"]
                     probe = subprocess.run([helper, "--probe", *args], capture_output=True, text=True, timeout=8)
                     if probe.returncode:
-                        return _result(False, errors=[probe.stderr.strip() or "Log in to Plasma (Multiseat) first."])
-                if action.data.get("shared_display"):
-                    helper, main, guest, reserved, connector = action.data["argv"]
-                    probe = subprocess.run([helper, "--probe", main, reserved, connector],
-                                           capture_output=True, text=True, timeout=10)
-                    if probe.returncode:
-                        return _result(False, errors=[probe.stderr.strip() or f"Cannot present on {connector}"])
+                        return _result(False, errors=[probe.stderr.strip() or "Log out and back into Plasma Wayland first."])
             executor.release_units(filtered)
             moved = seats.sync(layout)
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:

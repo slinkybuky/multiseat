@@ -11,7 +11,9 @@ valid_build() {
         [[ -f $1/bin/kwin_wayland && -f $1/bin/libkwin.so.6 ]]
 }
 stage() {
-    mkdir -p "$dest/bin"
+    mkdir -p "$dest/bin" "$dest/launcher"
+    install -m755 "$src/kwin_wayland" "$dest/launcher/"
+    install -m644 "$src/launcher.env" "$dest/"
     install -m755 "$1/kwin_wayland" "$1/libkwin.so.6" "$dest/bin"
     install -m755 "$src/session" "$src/broker" "$dest/"
     sha256sum /usr/bin/kwin_wayland "$stock_lib" >"$dest/stock.sha256"

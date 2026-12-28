@@ -56,7 +56,7 @@ jobs:
             exit 1
           fi
           test -s dist/multiseat-setup
-          test -s dist/sources.lock
+          test -s dist/kwin-versions || test -s dist/sources.lock
           echo "V=$version" >> "$GITHUB_ENV"
           echo "SHA=$sha" >> "$GITHUB_ENV"
           echo "Selected [build $id](https://github.com/$GH_REPO/actions/runs/$id) at $sha for v$version" >> "$GITHUB_STEP_SUMMARY"
@@ -77,6 +77,10 @@ jobs:
           notes=$(printf 'Download **multiseat-setup** and run:\n\n```sh\nchmod +x multiseat-setup\n./multiseat-setup\n```\n\nSHA-256: `%s`' "$digest")
           assets=(dist/multiseat-setup)
           if [[ -s dist/multiseat-linux-source.tar.gz ]]; then assets+=(dist/multiseat-linux-source.tar.gz); fi
+          if [[ -s dist/multiseat-linux.sh ]]; then
+            assets+=(dist/multiseat-linux.sh)
+            notes+=$'\n\nFor a distro-aware installation using system Python, download **multiseat-linux.sh** and run `bash multiseat-linux.sh --check`, then `bash multiseat-linux.sh`. Native GPU sharing requires supported Plasma Wayland. Other desktops use dedicated GPUs.'
+          fi
           gh release create "$tag" "${assets[@]}" --target "$SHA" --generate-notes --notes "$notes"
       - name: Publish to the AUR
         env:

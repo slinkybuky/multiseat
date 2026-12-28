@@ -39,8 +39,14 @@ class SettingsPage(QWidget):
         self.check = QPushButton("Check for updates")
         self.check.clicked.connect(self.check_now)
         row.addWidget(self.check)
+        self.release = None
+        self.install = QPushButton("Update")
+        self.install.setObjectName("Primary")
+        self.install.clicked.connect(self.install_update)
+        self.install.hide()
+        row.addWidget(self.install)
         controls.addLayout(row)
-        self.status = QLabel("If an update is available, Multiseat will open the installer and close.",
+        self.status = QLabel("Check for a newer release. You choose when to download and install it.",
                              wordWrap=True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         controls.addWidget(self.status)
@@ -69,18 +75,12 @@ class SettingsPage(QWidget):
     def startup_check(self):
         """Announce available updates without starting an unattended GUI install."""
         def check():
-            if update.timer_enabled():
-                return update.latest()["tag_name"]
+            return (True, update.available_update()) if update.timer_enabled() else (False, None)
 
-        def done(tag):
-            if self.manual_check or self.manager._closing or not tag:
-                return
-            if update.newer(tag, __version__):
-                tabs = self.manager.tabs
-                tabs.setTabText(tabs.indexOf(self), "Settings · Update available")
-                self.status.setText(f"Multiseat {tag} is available. Check for updates to open the installer.")
-            else:
-                self.status.setText("Multiseat is up to date.")
+        def done(result):
+            enabled, release = result
+            if enabled and not self.manual_check and not self.manager._closing:
+                self.show_release(release)
 
         def failed(message):
             if not self.manual_check and not self.manager._closing:
@@ -115,10 +115,12 @@ class SettingsPage(QWidget):
         self.timer_busy = True
         self.automatic.setEnabled(False)
         self.check.setEnabled(False)
+        self.install.setEnabled(False)
         self.timer_status.setText("Waiting for administrator approval…")
 
         def done(state):
             self.check.setEnabled(True)
+            self.install.setEnabled(True)
             self.timer_read(state)
 
         def failed(message):
@@ -129,17 +131,51 @@ class SettingsPage(QWidget):
 
     def check_now(self):
         window = self.manager
-        if window._busy or window._keep or safety.pending():
+        if not self.check.isEnabled() or window._busy or window._keep or safety.pending():
             self.status.setText("Finish the current seat change before updating.")
             return
         self.manual_check = True
+        self.release = None
+        self.install.hide()
         window.tabs.setTabText(window.tabs.indexOf(self), "Settings")
         window._busy_begin("Checking for updates…")
         window.progress.hide()
         self.status.setText("Checking for updates…")
         self.bar.setRange(0, 0)
         self.bar.show()
-        window._submit(lambda: update.check_and_download(self.progress.emit),
+
+        def checked(release):
+            self.bar.hide()
+            window._busy_end()
+            self.show_release(release)
+
+        window._submit(update.available_update, checked, self.failed)
+
+    def show_release(self, release):
+        self.release = release
+        self.install.setVisible(bool(release))
+        tabs = self.manager.tabs
+        tabs.setTabText(tabs.indexOf(self), "Settings · Update available" if release else "Settings")
+        if release:
+            self.status.setText(f"Multiseat {release['tag_name']} is available. Update downloads the installer "
+                                "and closes Multiseat when it opens.")
+        else:
+            self.status.setText("Multiseat is up to date.")
+
+    def install_update(self):
+        window = self.manager
+        release = self.release
+        if not release or window._busy:
+            return
+        if window._keep or safety.pending():
+            self.status.setText("Finish the current seat change before updating.")
+            return
+        window._busy_begin("Downloading installer…")
+        window.progress.hide()
+        self.status.setText("Downloading installer…")
+        self.bar.setRange(0, 0)
+        self.bar.show()
+        window._submit(lambda: update.check_and_download(self.progress.emit, release=release),
                        self.downloaded, self.failed)
 
     def show_progress(self, received, total):
@@ -152,7 +188,8 @@ class SettingsPage(QWidget):
     def failed(self, message):
         self.bar.hide()
         self.manager._busy_end()
-        self.status.setText(f"Could not update. {message}")
+        action = "download or open the installer" if self.release else "check for updates"
+        self.status.setText(f"Could not {action}. {message}")
 
     def downloaded(self, path):
         if self.manager._closing:
@@ -160,7 +197,7 @@ class SettingsPage(QWidget):
         if path is None:
             self.bar.hide()
             self.manager._busy_end()
-            self.status.setText("Multiseat is up to date.")
+            self.show_release(None)
             return
         try:
             update.open_installer(path)

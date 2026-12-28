@@ -12,10 +12,7 @@ jobs:
     steps:
       - name: Install build dependencies
         run: |
-          pacman -Syu --noconfirm --needed git github-cli openssh meson ninja cmake pkgconf python \
-            sudo weston labwc libdrm libinput wayland wayland-protocols libxkbcommon pixman seatd \
-            hwdata libdisplay-info libliftoff mesa libxml2 cairo pango glib2 librsvg libpng \
-            xorg-xwayland xcb-util-wm xcb-util-renderutil xcb-util-cursor libegl fontconfig dbus
+          pacman -Syu --noconfirm --needed git github-cli openssh python sudo dbus libglvnd fontconfig
       - uses: actions/checkout@v4
         with:
           fetch-tags: true
@@ -43,16 +40,8 @@ jobs:
           pacman -S --noconfirm --needed python-pyqt6
           useradd -m tester && cp -r . /tmp/t && chown -R tester /tmp/t
           cd /tmp/t && runuser -u tester -- env HOME=/home/tester USER=tester QT_QPA_PLATFORM=offscreen timeout 600 python -m unittest discover -s tests -t .
-      - name: Fetch pinned sources
-        run: |
-          test -s packaging/sources.lock
-          bash packaging/fetch-sources.sh
-        shell: bash
-      - name: Build patched compositor and lease manager
-        run: |
-          bash build-stack.sh
-          mkdir -p build
-          tar -C /opt/multiseat -czf build/stack.tar.gz stack
+      - name: Simulate monitor handoffs without a GPU
+        run: bash tests/handoff.sh
       - name: Compile installer and package
         run: |
           ./build.sh
@@ -60,7 +49,7 @@ jobs:
           test "$(dist/multiseat-setup --version)" = "$VERSION"
           bash packaging/pack.sh "$VERSION" "$GITHUB_REPOSITORY"
           printf '%s\n' "$VERSION" > dist/VERSION
-          cp packaging/sources.lock dist/
+          cp native/versions dist/kwin-versions
       - uses: actions/upload-artifact@v4
         with:
           name: multiseat
@@ -68,8 +57,9 @@ jobs:
           compression-level: 0
           path: |
             dist/multiseat-setup
+            dist/multiseat-linux.sh
             dist/multiseat-linux-source.tar.gz
             dist/VERSION
             dist/PKGBUILD
             dist/multiseat.install
-            dist/sources.lock
+            dist/kwin-versions

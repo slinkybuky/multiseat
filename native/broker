@@ -65,5 +65,5 @@ if __name__ == "__main__":
     try:
         run(*sys.argv[1:])
     except (ValueError, KeyError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
-        sys.exit(f"Native Plasma sharing: {exc}. Choose Plasma (Multiseat) at login. "
+        sys.exit(f"Native Plasma sharing: {exc}. Log out and back into Plasma Wayland. "
                  "After a KWin update, rebuild the integration.")
