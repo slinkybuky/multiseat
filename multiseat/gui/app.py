@@ -47,6 +47,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..backend import AppliedState, render_commands
+from ..desktops import desktop_key
 from ..discovery import discover_all, merge_devices
 from ..escalate import AgentResult, manual_command, run_agent
 from ..host import Host, detect
@@ -766,7 +767,7 @@ class MainWindow(QMainWindow):
             account_name="",
             compositor=source.compositor,
             shell=source.shell,
-            managed=source.managed,
+            managed=True,
             enabled=True,
             audio=source.audio,
             apps=list(source.apps),
@@ -827,6 +828,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------- refresh
     def _refresh(self) -> None:
+        self.layout.desktop_hint = desktop_key(self.host.desktop) or self.layout.desktop_hint
         self.plan = build_plan(self.layout, self.host)
         self._refresh_header()
         self._refresh_cards()

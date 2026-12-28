@@ -126,6 +126,25 @@ class GuiTests(unittest.TestCase):
             os.environ["XDG_CACHE_HOME"] = self._old_cache
         self.temporary.cleanup()
 
+    def test_guest_desktop_selector(self):
+        from multiseat.gui.simple import SimpleWindow
+        host, layout = make_host(), make_layout()
+        host.desktop = "KDE"
+        host.tools["plasma"] = "/usr/bin/startplasma-wayland"
+        layout.seat("seat1").compositor = "auto"
+        window = SimpleWindow(layout=layout, host=host, layout_path=self.root / "guest.json",
+                              discover=lambda: [replace(d) for d in layout.devices], hotplug=False)
+        self.addCleanup(window.close)
+        window.show()
+        self.app.processEvents()
+        picker = next(box for box in window.board.findChildren(QComboBox)
+                      if box.accessibleName() == "Desktop for Living room")
+        self.assertIn("KDE Plasma", picker.currentText())
+        picker.activated.emit(picker.findData("weston"))
+        self.assertEqual(window.plan.seats["seat1"].compositor, "weston")
+        self.assertFalse(self.window._cards["seat1"].account.isEnabled())
+        self.assertFalse(self.window._cards["seat1"].managed.isEnabled())
+
     def test_live_move_and_rollback_popup(self):
         from unittest.mock import patch
         from multiseat.gui import safety

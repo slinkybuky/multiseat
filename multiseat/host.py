@@ -15,12 +15,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
+from .desktops import BASIC, DESKTOPS, main_desktop
 from .model import Issue
 
 DRM_ROOT = Path("/sys/class/drm")
 OS_RELEASE = Path("/etc/os-release")
 
-COMPOSITOR_ORDER = ("labwc", "sway", "weston", "cage")
+COMPOSITOR_ORDER = (*BASIC, *DESKTOPS)
 
 #: Package names per package manager. Keys are logical names, values map a
 #: package manager to the package(s) that provide the feature.
@@ -370,9 +371,21 @@ def detect(
         run = run_text
 
     tools: dict[str, str | None] = {}
-    for name in ("labwc", "sway", "weston", "cage", "loginctl", "systemctl", "udevadm",
+    for name in (*BASIC, "loginctl", "systemctl", "udevadm",
                  "pactl", "wpctl", "drm-lease-manager", "pkexec", "sudo"):
         tools[name] = which(name)
+
+    for name, (argv, _, _) in DESKTOPS.items():
+        tools[name] = which(argv[0])
+
+    desktop = ""
+    if tools["loginctl"]:
+        try:
+            desktop = main_desktop(run)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if not desktop and os.environ.get("XDG_SEAT", "seat0") == "seat0":
+        desktop = os.environ.get("XDG_CURRENT_DESKTOP") or os.environ.get("XDG_SESSION_DESKTOP", "")
 
     package_manager = None
     for candidate in PACKAGE_MANAGERS:
@@ -381,7 +394,7 @@ def detect(
             break
 
     lease_capable_map = dict(lease_capable or {})
-    for name in COMPOSITOR_ORDER:
+    for name in BASIC:
         if name not in lease_capable_map and tools.get(name):
             lease_capable_map[name] = _probe_lease(tools[name] or name, run)
 
@@ -412,7 +425,7 @@ def detect(
         is_root=os.geteuid() == 0,
         is_linux=is_linux,
         user=os.environ.get("USER", ""),
-        desktop=os.environ.get("XDG_CURRENT_DESKTOP", ""),
+        desktop=desktop,
         escalation=escalation,
     )
     return host

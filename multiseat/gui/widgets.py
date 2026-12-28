@@ -38,7 +38,11 @@ from . import theme
 MIME_DEVICE = "application/x-multiseat-device"
 
 COMPOSITOR_LABELS = {
-    "auto": "Automatic",
+    "auto": "Follow main desktop",
+    "plasma": "KDE Plasma",
+    "gnome": "GNOME",
+    "hyprland": "Hyprland",
+    "niri": "niri",
     "weston": "weston",
     "labwc": "labwc",
     "sway": "sway",
@@ -247,6 +251,10 @@ class SeatCard(QFrame):
         self.name.setText(seat.name)
         self.enabled.setChecked(seat.enabled)
         self.account.setCurrentIndex(max(0, self.account.findData(seat.account_mode)))
+        self.account.setEnabled(seat.is_main())
+        self.managed.setEnabled(seat.is_main())
+        if not seat.is_main():
+            self.managed.setToolTip("Guests sign in automatically. Stop extra seats to end their sessions.")
         self.user.setText(seat.account_name)
         self.user.setEnabled(seat.account_mode != "temporary_guest")
         self.user.setPlaceholderText(

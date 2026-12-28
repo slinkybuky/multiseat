@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pwd
 import shlex
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import handoff
+from .desktops import DESKTOPS, desktop_key
 from .backend import AppliedState, Executor, render_commands
 from .host import PACKAGES, PACKAGE_MANAGER_KEYS, detect
 from .model import Layout, LayoutError, system_layout_path
@@ -80,6 +82,25 @@ def _has_card(pid, node):
     return False
 
 
+def _desktop_pid(account, compositor, node, proc=Path("/proc")):
+    """KWin and GNOME Shell can run under systemd --user, outside the launcher unit."""
+    try:
+        uid = pwd.getpwnam(account).pw_uid
+    except KeyError:
+        return ""
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if entry.stat().st_uid != uid or (entry / "comm").read_text().strip() != DESKTOPS[compositor][2]:
+                continue
+            if _has_card(entry.name, node):
+                return entry.name
+        except OSError:
+            continue  # the process may have exited
+    return ""
+
+
 def _check_displays(plan, started, since=None):
     """Wait for the actual compositor, not just systemd-run's exit status."""
     from .seats import drm_owner
@@ -89,7 +110,8 @@ def _check_displays(plan, started, since=None):
         return []
     since = time.time() if since is None else since
     stable = {}
-    deadline = time.monotonic() + 8
+    full_desktop = any(getattr(s, "compositor", "") in DESKTOPS for s in targets)
+    deadline = time.monotonic() + (22 if full_desktop else 8)
     while True:
         errors = []
         for seat in targets:
@@ -105,10 +127,15 @@ def _check_displays(plan, started, since=None):
             if owner != seat.seat_id:
                 errors.append(f"{seat.card} belongs to {owner}, expected {seat.seat_id}.")
                 continue
-            pid = subprocess.check_output(["systemctl", "show", seat.unit, "-p", "MainPID",
-                                           "--value"], text=True, timeout=3).strip()
             node = f"/dev/dri/{seat.card}"
-            if not _has_card(pid, node):
+            if getattr(seat, "compositor", "") in DESKTOPS:
+                pid = _desktop_pid(seat.account, seat.compositor, node)
+            else:
+                pid = subprocess.check_output(["systemctl", "show", seat.unit, "-p", "MainPID",
+                                               "--value"], text=True, timeout=3).strip()
+                if not _has_card(pid, node):
+                    pid = ""
+            if not pid:
                 errors.append(f"{seat.name} has not opened {node}. {hint}")
                 stable.pop(seat.unit, None)
                 continue
@@ -153,6 +180,7 @@ def execute(verb: str, payload: dict[str, Any], *, dry_run: bool = False) -> dic
             return _result(False, errors=[str(error)])
         target = system_layout_path()
         try:
+            layout.desktop_hint = desktop_key(host.desktop) or layout.desktop_hint
             layout.save(target)
         except OSError as error:
             return _result(False, errors=[f"could not write {target}: {error}"])

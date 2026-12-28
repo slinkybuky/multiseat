@@ -5,6 +5,8 @@ import re
 import shutil
 import subprocess
 
+from ..handoff import FIND_DISPLAY
+
 
 def terminal_command(seat_id):
     if not re.fullmatch(r"seat[0-9]+", seat_id):
@@ -31,4 +33,5 @@ def terminal_command(seat_id):
     return [executable, flag, "/usr/bin/sudo", "-H", "-u", user.pw_name, "--", "/usr/bin/env",
             f"XDG_RUNTIME_DIR={runtime}", f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus",
             f"XDG_SEAT={seat_id}", f"MULTISEAT_SEAT={seat_id}", "XDG_SESSION_TYPE=wayland",
-            "WAYLAND_DISPLAY=wayland-0", "/bin/bash", "-c", 'cd "$HOME" && exec /bin/bash -il']
+            "WAYLAND_DISPLAY=wayland-0", "/bin/bash", "-c",
+            FIND_DISPLAY + '\ncd "$HOME" && exec /bin/bash -il']

@@ -38,7 +38,7 @@ In the editor:
 1. **Add seat**, or use the existing `seat0` card.
 2. Drag a monitor and its keyboard/mouse from the device table onto the seat
    card (or pick the seat in the table's *Assigned seat* column).
-3. Choose an account policy and a compositor. `Automatic` is a good default.
+3. Leave **Follow main desktop** selected or pick a Wayland desktop for the guest.
 4. Press **Preview** to see the exact privileged commands, then **Apply**.
 
 Applying asks for your password through `pkexec` (or `sudo`). The editor itself
@@ -112,8 +112,7 @@ always win over the default.
 * Linux with systemd, systemd-logind and udev
 * Python 3.10+
 * `loginctl`, `systemctl`, `udevadm`
-* a KMS compositor: **weston** (default, in every distro), or labwc / sway /
-  cage
+* a supported Wayland session or compositor such as KDE Plasma or Weston
 * PipeWire or PulseAudio for per-seat audio (optional but recommended)
 * PyQt6 for the graphical editor (`pip install PyQt6`)
 
@@ -141,7 +140,7 @@ multiseat-gui
 
 The editor is a live view of the layout:
 
-* Seat cards with account policy, compositor, kiosk mode, audio toggle and
+* Seat cards with automatic guest login, desktop selection, audio toggle and
   extra applications.
 * A device table with EDID monitor names, grouped USB input devices
   (a gaming mouse that exposes several `event` nodes is one entry), grouped
@@ -377,6 +376,29 @@ the previous layout. A rollback cannot recover closed apps or unsaved data.
 seat it uses sudo to run Bash as the active service account with its runtime
 directory and wayland-0 display. This requires permission to run sudo as that
 user. Use the terminal from the main desktop to manage guest seats.
+
+### Guest desktops
+
+On a dedicated GPU, **Follow main desktop** asks logind which desktop is
+active on seat0. It recognizes KDE Plasma, GNOME, Hyprland, niri, labwc,
+Sway, Weston and Cage. The last recognized choice is saved for startup
+before the main login. If a matching launcher is unavailable, the seat card
+shows the fallback. A shared GPU needs a lease-capable compositor, which
+rules out Plasma in lease mode. An explicitly selected desktop stays pinned.
+
+Extra seats automatically sign in through PAM using separate temporary
+accounts such as `multiseat-seat1`. Older layouts are migrated on load.
+Their old personal or persistent accounts are left alone. No guest password
+or display manager autologin configuration is required. Save guest files
+elsewhere before restarting, moving or stopping a seat. A fresh start
+clears the temporary home under `/run/multiseat/guests/`.
+
+Plasma guests use a separate KDE policy for logout, user switching and
+screen locking. GNOME guests use the corresponding desktop lockdown settings.
+Other desktops can still show logout controls. The service restarts a guest
+desktop that exits. These controls prevent accidental logout and do not
+isolate untrusted users. Use **Stop extra seats** in the manager to end
+guest sessions and delete their temporary accounts.
 
 ### Automatic updates
 

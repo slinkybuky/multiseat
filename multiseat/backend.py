@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -256,7 +257,7 @@ class Executor:
 
         blocked_scopes: set[str] = set()
         for action in plan.actions:
-            if action.kind == "start_unit" and action.scope in blocked_scopes:
+            if action.scope in blocked_scopes:
                 self.result.add(
                     f"skipped {action.summary}: prerequisite failed for {action.scope}"
                 )
@@ -267,7 +268,7 @@ class Executor:
                     blocked_scopes.add(action.scope)
             except Exception as error:  # keep going, report everything
                 self.result.fail(f"{action.summary}: {error}")
-                if action.kind == "wait_path":
+                if action.kind in ("wait_path", "ensure_user", "reset_home", "write_file"):
                     blocked_scopes.add(action.scope)
         if persist and self.result.ok and not self.dry_run:
             state = AppliedState.from_dict(state_from_plan(plan))
@@ -330,8 +331,6 @@ class Executor:
         if self.dry_run:
             return False
         try:
-            import pwd
-
             pwd.getpwnam(user)
             return True
         except KeyError:
@@ -358,7 +357,8 @@ class Executor:
             return
         if kind == "reset_home":
             for argv in action_commands(action, self.host):
-                self._run(argv, tolerate=True)
+                if not self._run(argv):
+                    raise RuntimeError("Could not prepare a clean guest home")
             return
         if kind == "wait_path":
             return self._wait_path(Path(str(data["path"])), float(data.get("timeout", 15.0)))
@@ -384,6 +384,12 @@ class Executor:
         user = str(action.data["user"])
         home = str(action.data.get("home") or "")
         if self._user_exists(user):
+            if action.data.get("temporary"):
+                account = pwd.getpwnam(user)
+                if not account.pw_uid or account.pw_dir != home:
+                    raise RuntimeError(f"Refusing to reuse non-guest account {user}")
+                # A previous Plasma session may have services outside its unit.
+                self._run(["loginctl", "terminate-user", user], tolerate=True)
             self.result.add(f"user {user} already exists")
             if home:
                 self._run(["install", "-d", "-m", "0700", home], tolerate=True)
@@ -396,10 +402,11 @@ class Executor:
         if user.startswith("multiseat-"):
             self._run(["groupadd", "-rf", "multiseat-guests"])
             groups = ["--groups", "multiseat-guests"]
-        self._run([
+        if not self._run([
             "useradd", "--no-create-home", "--shell", "/bin/bash", *groups,
             "--home-dir", home or f"/home/{user}", user,
-        ])
+        ]):
+            raise RuntimeError(f"Could not create guest account {user}")
         if home:
             self._run(["install", "-d", "-m", "0700", home], tolerate=True)
             self._run(["chown", "-R", f"{user}:", home], tolerate=True)

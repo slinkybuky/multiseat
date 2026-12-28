@@ -9,12 +9,13 @@ from PyQt6.QtWidgets import (QComboBox, QDialog, QGroupBox, QHBoxLayout, QLabel,
                              QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from .. import gpu
+from ..desktops import desktop_key
 from ..model import Seat
 from ..planner import build_plan, primary_card
 from . import plasma, safety
 from .app import AppsDialog, MainWindow
 from .terminal import terminal_command
-from .widgets import MIME_DEVICE
+from .widgets import COMPOSITOR_LABELS, MIME_DEVICE
 
 TYPES = (("Keyboards", "Keyboard"), ("Mice and touchpads", "Mouse"), ("Game controllers", "Gamepad"),
          ("Touch screens and tablets", "Touch|Tablet"), ("Speakers and headsets", "Speaker"),
@@ -213,13 +214,16 @@ class SimpleWindow(MainWindow):
                 for i in self.plan.errors]
 
     def _refresh(self):
+        self.layout.desktop_hint = desktop_key(self.host.desktop) or self.layout.desktop_hint
         self.plan = build_plan(self.layout, self.host)
         if not self._busy:
             problems = self._problems()
             self.message.setText("Before you can apply:\n• " + "\n• ".join(problems) if problems
                                  else "Drag devices between seats. Confirm changes within 60 seconds or the previous layout returns.")
         key = (self.layout.share_gpu, tuple((c.node, c.driver) for c in self.host.cards),
-               tuple((s.id, s.name, tuple(s.apps)) for s in self.layout.seats),
+               self.host.desktop, tuple(self.host.compositors), tuple(self.host.lease_compositors()),
+               tuple((s.seat_id, s.mode, s.compositor, s.account) for s in self.plan.seats.values()),
+               tuple((s.id, s.name, s.enabled, s.compositor, s.display_mode, tuple(s.apps)) for s in self.layout.seats),
                tuple((d.id, d.name, d.kind, d.seat_id, d.connected,
                        d.attrs.get("card"), d.attrs.get("connector")) for d in self.layout.devices))
         if key != self._drawn:
@@ -295,9 +299,35 @@ class SimpleWindow(MainWindow):
             target.assigned.connect(self._assign_device)
             content = QVBoxLayout(target)
             card_name = gpu.seat_card(self.layout, self.host.cards, seat.id)
-            chip = QLabel(f"{seat.id}   ·   {card_name or 'No display'}   ·   {self.plan.seats[seat.id].account if seat.id in self.plan.seats else 'Disabled'}")
+            planned = self.plan.seats.get(seat.id)
+            account = planned.account if planned else "Disabled"
+            chip = QLabel(f"{seat.id}   ·   {card_name or 'No display'}   ·   {account}")
             chip.setObjectName("Chip")
             content.addWidget(chip)
+            if not seat.is_main() and planned:
+                choices = QComboBox()
+                resolved = COMPOSITOR_LABELS.get(planned.compositor, "Unavailable")
+                auto = "Follow main desktop"
+                if seat.compositor == "auto":
+                    if planned.mode == "lease":
+                        auto = "Shared GPU"
+                    elif self.host.desktop and desktop_key(self.host.desktop) != planned.compositor:
+                        auto = "Fallback"
+                    auto += f" · {resolved}"
+                choices.addItem(auto, "auto")
+                for key in self.host.compositors:
+                    if planned.mode != "lease" or self.host.lease_capable.get(key):
+                        choices.addItem(COMPOSITOR_LABELS[key], key)
+                if choices.findData(seat.compositor) < 0:
+                    choices.addItem(f"{seat.compositor} (unavailable)", seat.compositor)
+                choices.setCurrentIndex(choices.findData(seat.compositor))
+                choices.setAccessibleName(f"Desktop for {seat.name}")
+                choices.activated.connect(
+                    lambda index, s=seat, box=choices: self._set_desktop(s, box.itemData(index)))
+                content.addWidget(choices)
+                note = QLabel("Temporary guest · Automatic sign-in")
+                note.setToolTip("End this session with Stop extra seats. Guest files are temporary.")
+                content.addWidget(note)
             actions = QHBoxLayout()
             actions.addWidget(self._button("Terminal", lambda sid=seat.id: self._terminal(sid)))
             if seat.id != "seat0":
@@ -367,6 +397,10 @@ class SimpleWindow(MainWindow):
         self._drawn = None
         self._refresh()
         self.status.showMessage("Saved. Log out and back in for this change to take effect.", 10000)
+
+    def _set_desktop(self, seat, desktop):
+        seat.compositor = desktop
+        self._touch()
 
     def _set_sharing(self, enabled):
         self.layout.share_gpu = enabled

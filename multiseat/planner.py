@@ -15,6 +15,7 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
+from .desktops import DESKTOPS, GUEST_CONFIG, PLASMA_POLICY, desktop_key
 from .host import Card, Host
 from .model import Device, Issue, Layout, Seat
 
@@ -206,7 +207,7 @@ def effective_mode(seat: Seat, default_mode: str) -> str:
     return default_mode
 
 
-def choose_compositor(seat: Seat, host: Host, mode: str) -> str | None:
+def choose_compositor(seat: Seat, host: Host, mode: str, hint: str = "") -> str | None:
     if seat.compositor != "auto":
         name = seat.compositor
         if not host.tools.get(name):
@@ -214,7 +215,10 @@ def choose_compositor(seat: Seat, host: Host, mode: str) -> str | None:
         if mode == "lease" and not host.lease_capable.get(name):
             return None
         return name
-    for name in COMPOSITOR_PREFERENCE:
+    preferred = desktop_key(host.desktop or hint)
+    if seat.shell == "kiosk":
+        preferred = "weston"
+    for name in (preferred, *COMPOSITOR_PREFERENCE, *DESKTOPS):
         if not host.tools.get(name):
             continue
         if mode == "lease" and not host.lease_capable.get(name):
@@ -230,6 +234,8 @@ def compositor_argv(
     card: str,
     lease: str,
 ) -> list[str]:
+    if compositor in DESKTOPS:
+        return list(DESKTOPS[compositor][0])
     argv = [compositor]
     if mode == "lease":
         if compositor == "weston":
@@ -264,7 +270,7 @@ def _seat_home(seat: Seat, account: str) -> str:
 
 def _seat_account(seat: Seat) -> str:
     if seat.account_mode == "temporary_guest":
-        return seat.account_name or f"{UNIT_PREFIX}-{seat.id}"
+        return f"{UNIT_PREFIX}-{seat.id}"
     return seat.account_name or f"guest-{seat.id}"
 
 
@@ -297,7 +303,7 @@ def build_plan(
             "Install it, or use one GPU per seat instead.",
         ))
     if not host.compositors:
-        issues.append(Issue("error", "No supported compositor is installed (weston, labwc, sway or cage)."))
+        issues.append(Issue("error", "No supported Wayland desktop or compositor is installed."))
 
     # ------------------------------------------------------- device inventory
     by_seat: dict[str, list[Device]] = {seat.id: [] for seat in layout.seats}
@@ -344,7 +350,13 @@ def build_plan(
 
         seat_mode = seat_modes[seat.id]
 
-        compositor = choose_compositor(seat, host, seat_mode)
+        compositor = choose_compositor(seat, host, seat_mode, layout.desktop_hint)
+        main_desktop = host.desktop or layout.desktop_hint
+        if (compositor and not seat.is_main() and seat.compositor == "auto"
+                and seat.shell == "desktop" and main_desktop and desktop_key(main_desktop) != compositor):
+            reason = ("shared GPU requires a lease-capable compositor"
+                      if seat_mode == "lease" else "no matching Wayland launcher")
+            issues.append(Issue("warning", f"Using {compositor} instead of {main_desktop} ({reason}).", seat.id))
         if compositor is None:
             if seat.compositor != "auto":
                 issues.append(Issue(
@@ -478,6 +490,16 @@ def build_plan(
         }
         if seat_mode == "lease":
             env["DRM_LEASE"] = f"{seat.id}-{card or 'card0'}"
+        elif compositor in DESKTOPS:
+            desktop = DESKTOPS[compositor][1]
+            env.update(XDG_CURRENT_DESKTOP=desktop, XDG_SESSION_DESKTOP=desktop,
+                       DESKTOP_SESSION=compositor)
+            if compositor == "plasma":
+                env["KWIN_DRM_DEVICES"] = f"/dev/dri/{card}"
+                if not seat.is_main():
+                    env["XDG_CONFIG_DIRS"] = f"{GUEST_CONFIG}:/etc/xdg"
+            elif compositor == "hyprland":
+                env["AQ_DRM_DEVICES"] = f"/dev/dri/{card}"
         elif compositor != "weston":
             env["WLR_DRM_DEVICES"] = f"/dev/dri/{card}" if card else ""
 
@@ -555,6 +577,15 @@ def build_plan(
         if not seat_plan.managed:
             continue
 
+        if seat_id != "seat0" and seat_plan.compositor == "plasma":
+            for filename, content in PLASMA_POLICY.items():
+                path = f"{GUEST_CONFIG}/{filename}"
+                plan.actions.append(Action(
+                    key=f"policy:{seat_id}:{filename}", kind="write_file", scope=seat_id,
+                    summary=f"Set guest Plasma policy in {filename}",
+                    data={"path": path, "content": content, "mode": 0o644},
+                ))
+
         if seat_plan.account_mode in ("persistent_guest", "temporary_guest"):
             plan.actions.append(Action(
                 key=f"user:{seat_plan.account}",
@@ -609,10 +640,11 @@ def build_plan(
             activate = seat_id != "seat0" and seat_plan.mode == "per_card"
             if activate:
                 compositor_env["LIBSEAT_BACKEND"] = "logind"
+                if seat_plan.compositor in DESKTOPS:
+                    compositor_env["MULTISEAT_GUEST_DESKTOP"] = seat_plan.compositor
             device = host.card(seat_plan.card)
-            # On hybrid machines GLVND can select NVIDIA even when Weston
-            # correctly opens the Intel KMS node. Pin only this compositor.
-            if (seat_plan.mode == "per_card" and seat_plan.compositor == "weston"
+            # GLVND can select NVIDIA even when the seat owns the Intel KMS node.
+            if (seat_plan.mode == "per_card" and seat_plan.compositor in ("weston", "plasma")
                     and device and device.driver in {"i915", "xe"}
                     and any(c.driver == "nvidia" for c in host.cards)):
                 compositor_env.update(

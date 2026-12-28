@@ -13,11 +13,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from .desktops import BASIC, DESKTOPS, desktop_key
+
 SCHEMA_VERSION = 3
 SUPPORTED_SCHEMA_VERSIONS = (1, 2, 3)
 
 ACCOUNT_MODES = ("existing_account", "persistent_guest", "temporary_guest")
-COMPOSITORS = ("auto", "weston", "labwc", "sway", "cage")
+COMPOSITORS = ("auto", *DESKTOPS, *BASIC)
 SHELLS = ("desktop", "kiosk")
 MODES = ("auto", "per_card", "lease")
 DISPLAY_MODES = ("inherit", "per_card", "lease")
@@ -162,6 +164,7 @@ class Layout:
     schema_version: int = SCHEMA_VERSION
     mode: str = "auto"
     auto_apply: bool = False
+    desktop_hint: str = ""
     share_gpu: bool | None = None  # None: only when there is a single GPU
 
     # ------------------------------------------------------------------ basics
@@ -217,6 +220,8 @@ class Layout:
             seen.add(seat.id)
             if not seat.name.strip():
                 issues.append(Issue("warning", "Seat has no friendly name.", seat.id))
+            if not seat.is_main() and (not seat.managed or seat.account_mode != "temporary_guest"):
+                issues.append(Issue("error", "Extra seats must use managed temporary guests.", seat.id))
             if seat.account_mode not in ACCOUNT_MODES:
                 issues.append(Issue("error", f"Unknown account policy {seat.account_mode!r}.", seat.id))
             if seat.compositor not in COMPOSITORS:
@@ -310,6 +315,7 @@ class Layout:
             "mode": self.mode,
             "auto_apply": self.auto_apply,
             "share_gpu": self.share_gpu,
+            "desktop_hint": self.desktop_hint,
             "seats": [asdict(seat) for seat in self.seats],
             "devices": [asdict(device) for device in self.devices],
         }
@@ -331,17 +337,19 @@ class Layout:
             if not isinstance(item, dict) or "id" not in item:
                 raise LayoutError("Every seat needs an 'id'.")
             seat_id = str(item["id"])
-            default_mode = "existing_account" if seat_id == "seat0" else "temporary_guest"
+            # Older layouts could borrow a real account for another seat.
+            # Never auto-login or reset a home belonging to that account.
+            main = seat_id == "seat0"
             seats.append(Seat(
                 id=seat_id,
                 name=str(item.get("name") or seat_id),
-                account_mode=str(item.get("account_mode", default_mode)),
-                account_name=str(item.get("account_name", "")),
+                account_mode=str(item.get("account_mode", "existing_account")) if main else "temporary_guest",
+                account_name=str(item.get("account_name", "")) if main else "",
                 compositor=str(item.get("compositor", "auto")),
                 shell=str(item.get("shell", "desktop")),
                 display_mode=str(item.get("display_mode", "inherit")),
                 # v1/v2 layouts described a running desktop on seat0.
-                managed=bool(item.get("managed", seat_id != "seat0")),
+                managed=bool(item.get("managed", False)) if main else True,
                 enabled=bool(item.get("enabled", True)),
                 audio=bool(item.get("audio", True)),
                 apps=[str(app) for app in item.get("apps", [])],
@@ -370,6 +378,7 @@ class Layout:
             devices=sorted(devices, key=device_sort_key),
             schema_version=SCHEMA_VERSION,
             mode=mode,
+            desktop_hint=desktop_key(str(data.get("desktop_hint", ""))),
             share_gpu=data.get("share_gpu") if isinstance(data.get("share_gpu"), bool) else None,
             auto_apply=bool(data.get("auto_apply", False)),
         )

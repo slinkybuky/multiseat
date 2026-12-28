@@ -29,6 +29,29 @@ if ! active; then
         sleep 0.1
     done
 fi
+
+# Give D-Bus activated desktop services the same seat, DRM device and
+# guest policy as the launcher. The user manager predates the PAM session.
+if [ -n "${MULTISEAT_GUEST_DESKTOP:-}" ]; then
+    cd "$HOME" || fail "cannot enter guest home"
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    i=0
+    until [ -S "$XDG_RUNTIME_DIR/bus" ]; do
+        i=$((i+1))
+        [ "$i" -lt 50 ] || fail "guest session bus unavailable"
+        sleep 0.1
+    done
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    dbus-update-activation-environment --systemd XDG_SEAT XDG_SESSION_ID \
+        XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION \
+        XDG_CONFIG_DIRS MULTISEAT_SEAT KWIN_DRM_DEVICES AQ_DRM_DEVICES \
+        __EGL_VENDOR_LIBRARY_FILENAMES GBM_BACKEND || fail "cannot set guest desktop environment"
+    if [ "$MULTISEAT_GUEST_DESKTOP" = gnome ]; then
+        for key in disable-log-out disable-user-switching disable-lock-screen; do
+            gsettings set org.gnome.desktop.lockdown "$key" true || fail "cannot set $key"
+        done
+    fi
+fi
 exec "$@"
 '''.strip()
 
@@ -82,15 +105,25 @@ def failure(seat, since):
 
 # Apps share the compositor account's runtime directory. A separate PAM
 # login for each app would compete for the same foreground seat.
-WAIT_FOR_DISPLAY = r'''
+FIND_DISPLAY = r'''
+for socket in "$XDG_RUNTIME_DIR"/wayland-*; do
+    if [ -S "$socket" ]; then
+        export WAYLAND_DISPLAY="${socket##*/}"
+        break
+    fi
+done
+'''.strip()
+
+WAIT_FOR_DISPLAY = (r'''
 set -eu
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 i=0
 until [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do
     i=$((i+1))
-    [ "$i" -lt 100 ] || exit 1
+    [ "$i" -lt 250 ] || exit 1
     sleep 0.1
+''' + FIND_DISPLAY + '''
 done
 exec "$@"
-'''.strip()
+''').strip()
