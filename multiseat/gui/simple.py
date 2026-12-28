@@ -7,7 +7,7 @@ from PyQt6.QtCore import QMimeData, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QDrag
 from PyQt6.QtWidgets import QApplication, QCheckBox, QTabWidget, QListWidget
 from PyQt6.QtWidgets import (QComboBox, QDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
-                             QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+                             QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from .. import gpu
 from ..desktops import desktop_key
@@ -57,16 +57,21 @@ class DeviceLabel(QLabel):
         super().__init__(text)
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.device_id = device_id
-        self.setWordWrap(True)
+        self.full_title = " ".join(text.splitlines())
+        self.setAccessibleName(self.full_title)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(max(26, self.fontMetrics().height() + 12))
         self.setStyleSheet("QLabel { padding: 5px; border-radius: 5px; background: palette(base); } "
                            "QLabel:hover { background: palette(highlight); color: palette(highlighted-text); }")
         self.arrow = None
         self.press = None
         self.setCursor(Qt.CursorShape.OpenHandCursor)
-        self.setToolTip("Drag this device onto a seat")
+        self.setToolTip(self.full_title + "\nDrag this device onto a seat")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.setText(self.fontMetrics().elidedText(
+            self.full_title, Qt.TextElideMode.ElideMiddle, max(0, self.contentsRect().width() - 10)))
         arrow = self.arrow
         if arrow:
             arrow.move(self.width() - arrow.width() - 2, (self.height() - arrow.height()) // 2)
@@ -268,7 +273,7 @@ class SimpleWindow(MainWindow):
         name = min((d.name for d in parts), key=len)
         kinds = " + ".join(dict.fromkeys(d.kind for d in parts))
         label = DeviceLabel(f"{kinds}   ·   {name}", key)
-        label.setToolTip("Drag the whole device or expand to move one function")
+        label.setToolTip(label.full_title + "\nDrag the whole device or expand to move one function")
         label.setContentsMargins(0, 0, 24, 0)
         button = label.arrow = QPushButton(label)
         button.setCheckable(True)
