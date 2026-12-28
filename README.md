@@ -140,18 +140,12 @@ multiseat-gui
 
 The editor is a live view of the layout:
 
-* Seat cards with automatic guest login, desktop selection, audio toggle and
-  extra applications.
-* A device table with EDID monitor names, grouped USB input devices
-  (a gaming mouse that exposes several `event` nodes is one entry), grouped
-  sound cards, search, and "show disconnected" for devices that keep their
-  assignment while unplugged.
-* Drag a device onto a seat card, or use the dropdown.
-* Live validation banner and a *Details…* dialog listing every problem and note.
-* **Preview / Review changes** dialog: the filtered plan, the copy-pasteable
-  commands, and a button to apply.
-* **Diagnostics** dialog: GPUs and drivers, connected outputs, compositor and
-  DRM-lease support, audio server, missing tools and install commmand.
+* **Connected** shows each seat and its devices. Drag a device onto another
+  seat, or expand a USB device to drag individual functions.
+* **Disconnected** shows unplugged devices and their saved seats. The editor
+  watches for hardware changes and refreshes both tabs automatically.
+* Use the seat controls to select a guest desktop or configure extra apps.
+* **Details…** shows diagnostics and the last operation's output.
 * The layout is auto-saved to `~/.config/multiseat/layout.json` after every
   change.
 
@@ -368,10 +362,10 @@ close the desktop session. Save your work first.
 
 **Apply changes** sends the layout to multiseatd. **Switch on drop** opts
 into applying the entire valid layout after a short pause following a move.
-Under **Multi-function USB devices**, use the top picker to move all functions
-or expand the arrow to assign the camera, microphone or controls separately.
-A split group shows **Multiple seats**. Groups follow the physical USB device,
-so two identical webcams on different ports remain separate.
+On **Connected**, drag a device between seats. Expand a USB device to drag
+its functions independently. Split functions appear on their respective seats.
+**Disconnected** lists unplugged devices and their last seats. The editor
+refreshes automatically and remembers assignments when devices return.
 Input moves can happen live. Display changes can restart affected sessions.
 Choose **Keep changes** within 60 seconds or the system timer starts restoring
 the previous layout. A rollback cannot recover closed apps or unsaved data.

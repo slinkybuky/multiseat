@@ -376,6 +376,8 @@ class AppsDialog(QDialog):
 
 # --------------------------------------------------------------------- main window
 class MainWindow(QMainWindow):
+    hardware_changed = pyqtSignal(object)
+
     def __init__(
         self,
         layout: Layout | None = None,
@@ -694,7 +696,8 @@ class MainWindow(QMainWindow):
         self._submit(work, done)
 
     def _start_watcher(self) -> None:
-        self._watcher = HotplugWatcher(self._on_hotplug)
+        self.hardware_changed.connect(self._on_hotplug, Qt.ConnectionType.QueuedConnection)
+        self._watcher = HotplugWatcher(self.hardware_changed.emit)
         self._watcher.start()
         self.watcher_label.setText("Hardware watcher: on")
 

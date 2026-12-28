@@ -451,6 +451,8 @@ def same_physical(old: Device, candidates: Iterable[Device]) -> Device | None:
     old_members = {member for member in old.members if member}
     old_path = Path(old.path) if old.path else None
     for device in candidates:
+        if not device.connected or (old.kind == "Camera") != (device.kind == "Camera"):
+            continue
         if device_category(device.kind) != category:
             continue
         if old_members and old_members & {member for member in device.members if member}:

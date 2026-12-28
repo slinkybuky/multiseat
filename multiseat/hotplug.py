@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-WATCHED_SUBSYSTEMS = ("drm", "input", "sound", "usb")
+WATCHED_SUBSYSTEMS = ("drm", "input", "sound", "usb", "video4linux")
 INTERESTING_ACTIONS = ("add", "remove", "bind", "unbind")
 CHANGE_ACTIONS = ("drm", "sound")  # `change` is useful for connectors and jacks
 

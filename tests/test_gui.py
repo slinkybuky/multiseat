@@ -171,8 +171,8 @@ class GuiTests(unittest.TestCase):
             self.assertIn("input:living", [d.id for d in window.layout.devices_for("seat1")])
 
     def test_usb_functions(self):
-        from PyQt6.QtWidgets import QPushButton, QWidget
-        from multiseat.gui.simple import SimpleWindow, Choice
+        from PyQt6.QtWidgets import QPushButton
+        from multiseat.gui.simple import SimpleWindow, DeviceLabel
         layout = make_layout()
         layout.devices.extend([
             Device("camera:a", "Camera", "Webcam HD", attrs={"usb": "/a"}),
@@ -185,28 +185,71 @@ class GuiTests(unittest.TestCase):
         window.show()
         self.app.processEvents()
         self.assertEqual(list(window._bundles), ["bundle:/a"])
-        def picker():
-            return next(b for b in window.body.findChildren(Choice)
-                        if b.accessibleName().startswith("Move all"))
-        def children():
-            return [w for w in window.body.findChildren(QWidget, "deviceRow")
-                    if w.property("bundle") == "bundle:/a"]
-        self.assertEqual(len(children()), 2)
-        self.assertTrue(all(w.isHidden() for w in children()))
-        next(b for b in window.body.findChildren(QPushButton)
+
+        def labels():
+            return {w.device_id: w for w in window.board.widget().findChildren(DeviceLabel)}
+
+        self.assertFalse(labels()["audio:a"].isVisible())
+        next(b for b in window.board.widget().findChildren(QPushButton)
              if b.accessibleName().startswith("Show functions")).click()
-        self.assertFalse(any(w.isHidden() for w in children()))
+        self.assertTrue(labels()["audio:a"].isVisible())
         window._assign_device("audio:a", "seat1")
         self.app.processEvents()
-        self.assertEqual(picker().currentIndex(), -1)
-        self.assertFalse(any(w.isHidden() for w in children()))
-        box = picker()
-        box.setCurrentIndex(box.findData("seat1"))
-        box.activated.emit(box.currentIndex())
+        self.assertNotIn("bundle:/a", labels())
+        self.assertTrue(labels()["camera:a"].isVisible())
+        window._assign_device("audio:a", "seat0")
+        self.app.processEvents()
+        self.assertTrue(labels()["audio:a"].isVisible())
+        window._assign_device(labels()["bundle:/a"].device_id, "seat1")
         owners = {d.id: d.seat_id for d in window.layout.devices}
         self.assertEqual(owners["camera:a"], "seat1")
         self.assertEqual(owners["audio:a"], "seat1")
         self.assertEqual(owners["camera:b"], "seat0")
+
+    def test_hotplug_from_worker_preserves_seat(self):
+        from threading import Thread
+        from unittest.mock import patch
+        from PyQt6.QtTest import QTest
+        from multiseat.gui.simple import SimpleWindow, DeviceLabel
+
+        layout = make_layout()
+        devices = list(layout.devices)
+        with patch("multiseat.gui.app.HotplugWatcher") as watcher:
+            window = SimpleWindow(layout=layout, host=make_host(), layout_path=self.root / "plug.json",
+                                  discover=lambda: [replace(d) for d in devices])
+        self.addCleanup(window.close)
+        window.show()
+        callback = watcher.call_args.args[0]
+
+        def scan():
+            with patch("multiseat.host.detect", return_value=make_host()):
+                worker = Thread(target=callback, args=(None,))
+                worker.start()
+                worker.join()
+                self.app.processEvents()
+                self.assertTrue(window._rescan_timer.isActive())
+                for _ in range(150):
+                    QTest.qWait(20)
+                    if not window._scanning and not window._rescan_timer.isActive():
+                        break
+                self.app.processEvents()
+            return {w.device_id for w in window.board.widget().findChildren(DeviceLabel)}
+
+        devices.append(Device("new", "Camera", "New camera", "/sys/devices/test"))
+        self.assertIn("new", scan())
+        window._assign_device("new", "seat1")
+        cam = devices.pop()
+        devices.append(Device("controls", "Other input", "Controls", cam.path))
+        self.assertNotIn("new", scan())
+        self.assertTrue(any("New camera" in window.offline.item(i).text()
+                            for i in range(window.offline.count())))
+        window.tabs.setCurrentIndex(1)
+        devices.append(cam)
+        self.assertIn("new", scan())
+        self.assertEqual(window.tabs.currentIndex(), 1)
+        self.assertFalse(any("New camera" in window.offline.item(i).text()
+                             for i in range(window.offline.count())))
+        self.assertIn("new", [d.id for d in layout.devices_for("seat1")])
 
     def test_single_gpu_drops(self):
         from PyQt6.QtCore import QMimeData, QPoint, Qt

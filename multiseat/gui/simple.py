@@ -4,12 +4,13 @@ import time
 
 from PyQt6.QtCore import QMimeData, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QDrag
-from PyQt6.QtWidgets import QApplication, QCheckBox, QSplitter, QLineEdit
+from PyQt6.QtWidgets import QApplication, QCheckBox, QTabWidget, QListWidget
 from PyQt6.QtWidgets import (QComboBox, QDialog, QGroupBox, QHBoxLayout, QLabel, QMessageBox,
                              QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from .. import gpu
 from ..desktops import desktop_key
+from ..discovery import merge_devices
 from ..model import Seat
 from ..planner import build_plan, primary_card
 from . import plasma, safety
@@ -17,24 +18,10 @@ from .app import AppsDialog, MainWindow
 from .terminal import terminal_command
 from .widgets import COMPOSITOR_LABELS, MIME_DEVICE
 
-TYPES = (("Keyboards", "Keyboard"), ("Mice and touchpads", "Mouse"), ("Game controllers", "Gamepad"),
-         ("Touch screens and tablets", "Touch|Tablet"), ("Speakers and headsets", "Speaker"),
-         ("Microphones", "Microphone"), ("Cameras", "Camera"), ("Other", ""))
-
-
-def type_of(device):
-    return next(title for title, keys in TYPES if any(k in device.kind for k in keys.split("|")))
-
-
 def connector(device):
     attrs = device.attrs
     return attrs.get("connector") or attrs.get("lease", "").removeprefix(
         f"{attrs.get('card')}-") or "unknown output"
-
-
-class Choice(QComboBox):
-    def wheelEvent(self, event):  # scrolling the page must never change a choice
-        event.ignore()
 
 
 class DeviceLabel(QLabel):
@@ -119,29 +106,15 @@ class SimpleWindow(MainWindow):
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.hide()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        self.body = QWidget()
-        self.rows = QVBoxLayout(self.body)
-        scroll.setWidget(self.body)
+        self.tabs = QTabWidget()
         self.board = QScrollArea()
         self.board.setWidgetResizable(True)
-        split = QSplitter(Qt.Orientation.Vertical)
-        split.addWidget(self.board)
-        inventory = QWidget()
-        listing = QVBoxLayout(inventory)
-        listing.setContentsMargins(0, 0, 0, 0)
-        self.search = QLineEdit()
-        self.search.setClearButtonEnabled(True)
-        self.search.setPlaceholderText("Find a device, GPU or connector…")
-        self.search.textChanged.connect(self._filter)
-        listing.addWidget(self.search)
-        listing.addWidget(scroll)
-        split.addWidget(inventory)
-        split.setChildrenCollapsible(False)
-        split.setSizes([350, 350])
-        for widget in (self.message, self.progress, split):
+        self.offline = QListWidget()
+        self.tabs.addTab(self.board, "Connected")
+        self.tabs.addTab(self.offline, "Disconnected")
+        for widget in (self.message, self.progress, self.tabs):
             page.addWidget(widget)
+        self._scanning = False
         bar = QHBoxLayout()
         self.apply_button = QPushButton("Apply changes")
         self.apply_button.setObjectName("Primary")
@@ -232,95 +205,47 @@ class SimpleWindow(MainWindow):
             self._drawn = key
             QTimer.singleShot(0, self._draw)  # not while a drop-down is still emitting
 
-    def _filter(self, query):
-        query = query.strip().casefold()
-        for group in self.body.findChildren(QGroupBox):
-            show = False
-            for row in group.findChildren(QWidget, "deviceRow"):
-                matches = query in group.title().casefold() or query in row.property("description")
-                parent = row.property("bundle")
-                if parent and not query and parent not in self._expanded:
-                    matches = False
-                row.setVisible(matches)
-                show |= matches
-            group.setVisible(show or query in group.title().casefold())
-
-    def _section(self, title):
-        box = QGroupBox(title)
-        layout = QVBoxLayout(box)
-        self.rows.addWidget(box)
-        return layout
-
-    def _row(self, parent, text, *widgets, device=None, toggle=None):
-        wrapper = QWidget()
-        wrapper.setObjectName("deviceRow")
-        wrapper.setProperty("description", text.casefold())
-        row = QHBoxLayout(wrapper)
-        row.setContentsMargins(0, 0, 0, 0)
-        if toggle:
-            row.addWidget(toggle)
-        label = DeviceLabel(text, device.id) if device else QLabel(text)
-        label.setWordWrap(True)
-        row.addWidget(label, 1)
-        for widget in widgets:
-            row.addWidget(widget)
-        parent.addWidget(wrapper)
-        return wrapper
-
     def _button(self, text, action):
         button = QPushButton(text)
         button.clicked.connect(lambda _=False: action())
         return button
 
-    def _picker(self, device):
-        box = Choice()
-        for seat in self.layout.seats:
-            box.addItem(seat.name, seat.id)
-        box.setCurrentIndex(box.findData(device.seat_id))
-        box.activated.connect(lambda _=0: self._assign_device(device.id, box.currentData()))
-        return box
-
-    def _bundle_row(self, box, key, parts):
+    def _bundle_row(self, content, key, parts):
         name = min((d.name for d in parts), key=len)
-        kinds = " · ".join(d.kind for d in parts)
+        row = QHBoxLayout()
         button = QPushButton()
         button.setCheckable(True)
-        button.setChecked(key in self._expanded)
-        button.setText("▾" if button.isChecked() else "▸")
         button.setFixedWidth(32)
         button.setAccessibleName(f"Show functions of {name}")
+        row.addWidget(button)
+        label = DeviceLabel(name + "  ·  " + " / ".join(d.kind for d in parts), key)
+        label.setWordWrap(True)
+        label.setToolTip("Drag the whole device or expand to move one function")
+        row.addWidget(label, 1)
+        content.addLayout(row)
+        children = QWidget()
+        column = QVBoxLayout(children)
+        column.setContentsMargins(40, 0, 0, 0)
+        for d in parts:
+            column.addWidget(DeviceLabel(d.kind, d.id))
+        content.addWidget(children)
 
         def toggle(opened):
             (self._expanded.add if opened else self._expanded.discard)(key)
             button.setText("▾" if opened else "▸")
-            self._filter(self.search.text())
+            children.setVisible(opened)
 
+        button.setChecked(key in self._expanded)
+        toggle(button.isChecked())
         button.toggled.connect(toggle)
-        picker = Choice()
-        picker.setAccessibleName(f"Move all functions of {name}")
-        picker.setPlaceholderText("Multiple seats")
-        for seat in self.layout.seats:
-            picker.addItem(seat.name, seat.id)
-        owners = {d.seat_id for d in parts}
-        picker.setCurrentIndex(picker.findData(owners.pop()) if len(owners) == 1 else -1)
-        picker.activated.connect(lambda _: self._assign_device(key, picker.currentData()))
-        header = self._row(box, f"{name}  ·  {kinds}", picker, toggle=button)
-        description = " ".join(f"{d.name} {d.kind}" for d in parts).casefold()
-        header.setProperty("description", description)
-        header.setToolTip(f"Move all functions together or expand to assign each one. USB {key.split('/')[-1]}")
-        for d in parts:
-            child = self._row(box, f"{d.kind}  ·  {d.name}", self._picker(d), device=d)
-            child.layout().setContentsMargins(40, 0, 0, 0)
-            child.setProperty("bundle", key)
-            child.setProperty("description", description)
 
     def _draw(self):
-        while self.rows.count():
-            item = self.rows.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.setParent(None)
-                widget.deleteLater()
+        self.offline.clear()
+        for d in self.layout.devices:
+            if not d.connected:
+                seat = self.layout.seat(d.seat_id)
+                self.offline.addItem(f"{d.kind}  ·  {d.name}  —  {seat.name if seat else d.seat_id}")
+        self.tabs.setTabText(1, f"Disconnected ({self.offline.count()})")
         present = [d for d in self.layout.devices if d.connected]
         main = primary_card(self.host)
         by_usb = {}
@@ -328,7 +253,6 @@ class SimpleWindow(MainWindow):
             if d.category != "monitor" and d.attrs.get("usb"):
                 by_usb.setdefault("bundle:" + d.attrs["usb"], []).append(d)
         self._bundles = {k: sorted(v, key=lambda d: d.kind) for k, v in by_usb.items() if len(v) > 1}
-        grouped = {d.id for parts in self._bundles.values() for d in parts}
         panel = QGroupBox("Seat layout")
         controls = QVBoxLayout(panel)
         share = QCheckBox("Allow multiple seats on the same GPU (DRM leases)")
@@ -386,11 +310,7 @@ class SimpleWindow(MainWindow):
             owned = [d for d in present if d.seat_id == seat.id]
             for key, parts in self._bundles.items():
                 if all(d.seat_id == seat.id for d in parts):
-                    title = min((d.name for d in parts), key=len) + "  ·  " + " / ".join(d.kind for d in parts)
-                    label = DeviceLabel(title, key)
-                    label.setWordWrap(True)
-                    label.setToolTip("Drag all functions together. Expand below to move just one.")
-                    content.addWidget(label)
+                    self._bundle_row(content, key, parts)
             for device in sorted(owned, key=lambda d: (d.category != "monitor", d.kind)):
                 parts = self._bundles.get("bundle:" + device.attrs.get("usb", ""))
                 if parts and all(d.seat_id == seat.id for d in parts):
@@ -411,31 +331,6 @@ class SimpleWindow(MainWindow):
         if previous is not None:
             previous.deleteLater()
         self.board.setWidget(panel)
-        for number, card in enumerate(self.host.cards, 1):
-            mine = main and card.node == main.node
-            box = self._section(f"Graphics card {number}: {card.driver or 'unknown'} ({card.node})"
-                                + ("  —  your desktop runs here" if mine else ""))
-            screens = [d for d in present if d.category == "monitor" and d.attrs.get("card") == card.node]
-            for screen in screens:
-                self._row(box, f"{screen.name} on {connector(screen)}", self._picker(screen), device=screen)
-            if not screens:
-                box.addWidget(QLabel("No monitor plugged in."))
-            elif (sum(d.seat_id == "seat0" for d in screens) > 1 if mine
-                  else all(d.seat_id == "seat0" for d in screens)):
-                self._row(box, "", self._button("Create a seat with this card",
-                                               lambda c=card: self._seat_for(c)))
-        if self._bundles:
-            box = self._section("Multi-function USB devices")
-            for key, parts in self._bundles.items():
-                self._bundle_row(box, key, parts)
-        for title, _ in TYPES:
-            group = [d for d in present if d.category != "monitor" and d.id not in grouped and type_of(d) == title]
-            if group:
-                box = self._section(title)
-                for device in sorted(group, key=lambda d: d.name.casefold()):
-                    self._row(box, device.name, self._picker(device), device=device)
-        self.rows.addStretch()
-        self._filter(self.search.text())
 
     def _plasma_gpu(self):
         main = primary_card(self.host)
@@ -474,26 +369,6 @@ class SimpleWindow(MainWindow):
                                       account_mode="temporary_guest", account_name=""))
         self._touch()
 
-    def _seat_for(self, card):
-        screens = [d for d in self.layout.devices
-                   if d.connected and d.category == "monitor" and d.attrs.get("card") == card.node]
-        main = primary_card(self.host)
-        if main and card.node == main.node:
-            if QMessageBox.question(self, "Share your desktop's card?",
-                                    "Your desktop will be replaced while the extra seat runs. Continue?"
-                                    ) != QMessageBox.StandardButton.Yes:
-                return
-            self.layout.share_gpu = True
-            screens = [d for d in screens if d.seat_id == "seat0"][-1:]
-        seat_id = self.layout.next_seat_id()
-        self.layout.seats.append(Seat(id=seat_id, name=f"Seat {seat_id[4:]}",
-                                      account_mode="temporary_guest", account_name=""))
-        for screen in screens:
-            screen.seat_id = seat_id
-        self._touch()
-        QMessageBox.information(self, "Seat added", "Now give it a keyboard and mouse from the lists "
-                                "below, then press Apply changes. Everything else stays with your desktop.")
-
     def _remove(self, seat_id):
         for device in self.layout.devices:
             if device.seat_id == seat_id:
@@ -515,20 +390,41 @@ class SimpleWindow(MainWindow):
         self._refresh()
 
     def _on_hotplug(self, event):
-        self._rescan_timer.start(800)
+        if not self._closing and not self._rescan_timer.isActive():
+            self._rescan_timer.start(250)
 
     def _rescan_quietly(self):
-        if self._busy or self._keep:
-            self._rescan_timer.start(1000)
+        if self._closing:
             return
-        try:
+        if self._busy or self._keep or self._scanning:
+            self._rescan_timer.start(500)
+            return
+        self._scanning = True
+
+        def scan():
             from ..host import detect
-            self.host = detect()
-            self._load_devices()  # new devices land on the main seat
-        except Exception as error:
-            self.status.showMessage(f"Rescan failed: {error}", 5000)
-        finally:
+            return detect(), self._discover()
+
+        def done(result):
+            self._scanning = False
+            if self._closing:
+                return
+            if self._busy or self._keep:
+                self._rescan_timer.start(500)
+                return
+            self.host, discovered = result
+            devices = merge_devices(self.layout.devices, discovered)
+            if devices != self.layout.devices:
+                self.layout.replace_devices(devices)
+                self._autosave.start()
             self._refresh()
+
+        def failed(message):
+            self._scanning = False
+            if not self._closing:
+                self.status.showMessage(f"Rescan failed: {message}", 5000)
+
+        self._submit(scan, done, failed)
 
     def _terminal(self, seat_id):
         try:
