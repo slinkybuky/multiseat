@@ -606,6 +606,9 @@ def build_plan(
 
         if seat_plan.argv and seat_plan.compositor != "none":
             compositor_env = dict(seat_plan.env)
+            activate = seat_id != "seat0" and seat_plan.mode == "per_card"
+            if activate:
+                compositor_env["LIBSEAT_BACKEND"] = "logind"
             device = host.card(seat_plan.card)
             # On hybrid machines GLVND can select NVIDIA even when Weston
             # correctly opens the Intel KMS node. Pin only this compositor.
@@ -626,6 +629,7 @@ def build_plan(
                     "argv": seat_plan.argv,
                     "user": seat_plan.account,
                     "env": compositor_env,
+                    "activate_session": activate,
                     "restart": "always",
                     "restart_flag": True,
                 },
@@ -640,6 +644,7 @@ def build_plan(
                     data={
                         "unit": unit,
                         "argv": app,
+                        "seat_app": True,
                         "user": seat_plan.account,
                         "env": {**seat_plan.env, "WAYLAND_DISPLAY": "wayland-0"},
                         "restart": "on-failure",

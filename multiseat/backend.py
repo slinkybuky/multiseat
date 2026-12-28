@@ -55,7 +55,8 @@ def _systemd_run(data: dict[str, Any]) -> list[str]:
     user = str(data.get("user") or "root")
     if user != "root":
         argv.append(f"--uid={user}")
-        argv.append("--property=PAMName=login")
+        if not data.get("seat_app"):
+            argv.append("--property=PAMName=login")
     restart = data.get("restart")
     if restart:
         argv.append(f"--property=Restart={restart}")
@@ -71,10 +72,18 @@ def _systemd_run(data: dict[str, Any]) -> list[str]:
     argv.append(f"--description=multiseat: {data['unit']}")
     for key, value in (data.get("env") or {}).items():
         argv.append(f"--setenv={key}={value}")
+    if data.get("activate_session") or data.get("seat_app"):
+        argv.extend(["--expand-environment=no", f"--property=SyslogIdentifier={data['unit']}"])
     argv.append("--")
     command = [str(part) for part in data.get("argv") or []]
     if command and os.path.isfile(f"/opt/multiseat/stack/bin/{command[0]}"):
         command[0] = f"/opt/multiseat/stack/bin/{command[0]}"  # the patched build
+    if data.get("activate_session"):
+        from .handoff import ACTIVATE
+        argv.extend(["/bin/sh", "-c", ACTIVATE, "multiseat-session"])
+    elif data.get("seat_app"):
+        from .handoff import WAIT_FOR_DISPLAY
+        argv.extend(["/bin/sh", "-c", WAIT_FOR_DISPLAY, "multiseat-app"])
     argv.extend(command)
     return argv
 
@@ -230,7 +239,14 @@ class Executor:
         self.result = Result()
 
     # ------------------------------------------------------------------ public
-    def apply(self, plan: Plan) -> Result:
+    def release_units(self, plan: Plan) -> None:
+        """Release old GPU owners before changing device assignments."""
+        stops = [action for action in plan.actions if action.kind in ("stop_unit", "stop_units")]
+        for action in stops:
+            self._run_action(action)
+        plan.actions = [a for a in plan.actions if a.kind not in ("stop_unit", "stop_units")]
+
+    def apply(self, plan: Plan, *, persist: bool = True) -> Result:
         if not plan.ok:
             for issue in plan.errors:
                 self.result.fail(str(issue))
@@ -253,7 +269,7 @@ class Executor:
                 self.result.fail(f"{action.summary}: {error}")
                 if action.kind == "wait_path":
                     blocked_scopes.add(action.scope)
-        if self.result.ok and not self.dry_run:
+        if persist and self.result.ok and not self.dry_run:
             state = AppliedState.from_dict(state_from_plan(plan))
             self._save_state(state)
             self.result.state = state.to_dict()
@@ -425,7 +441,7 @@ class Executor:
             return
         for line in (completed.stdout or "").splitlines():
             unit = line.split(maxsplit=1)[0] if line.strip() else ""
-            if unit.endswith(".service") and unit.startswith(f"{prefix}-"):
+            if unit.endswith(".service") and unit.startswith((f"{prefix}-seat", f"{prefix}-dlm-")):
                 self._run(["systemctl", "stop", unit], tolerate=True)
 
 

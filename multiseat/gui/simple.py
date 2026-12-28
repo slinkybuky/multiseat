@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (QComboBox, QDialog, QGroupBox, QHBoxLayout, QLabel,
 from .. import gpu
 from ..model import Seat
 from ..planner import build_plan, primary_card
-from . import safety
+from . import plasma, safety
 from .app import AppsDialog, MainWindow
 from .terminal import terminal_command
 from .widgets import MIME_DEVICE
@@ -283,6 +283,11 @@ class SimpleWindow(MainWindow):
         share.setChecked(gpu.sharing(self.layout, self.host.cards))
         share.toggled.connect(self._set_sharing)
         controls.addWidget(share)
+        if "KDE" in self.host.desktop.upper() and (plasma.enabled() or
+                (main and len(self.host.cards_with_outputs()) > 1)):
+            label = ("Restore all GPUs to Plasma at next login" if plasma.enabled() else
+                     f"Use only {main.node} ({main.driver}) for Plasma at next login…")
+            controls.addWidget(self._button(label, self._plasma_gpu))
         share.setToolTip("Sharing the main GPU replaces your desktop session. Save work first.")
         seat_row = QHBoxLayout()
         for seat in self.layout.seats:
@@ -339,6 +344,29 @@ class SimpleWindow(MainWindow):
                     self._row(box, device.name, self._picker(device), device=device)
         self.rows.addStretch()
         self._filter(self.search.text())
+
+    def _plasma_gpu(self):
+        main = primary_card(self.host)
+        enable = not plasma.enabled()
+        if enable:
+            if not main or not main.connected:
+                return
+            message = (f"At your next login, Plasma will use only {main.node} ({main.driver}). "
+                       "Other GPUs will be available to extra seats. Their monitors may stay blank "
+                       "until you start those seats, even after a seat rollback. "
+                       "Undo here and log in again to restore them to Plasma. Continue?")
+        else:
+            message = "Remove the Multiseat GPU restriction from your next Plasma login?"
+        if not self._confirm("Plasma GPU selection", message):
+            return
+        try:
+            plasma.configure(main, enable)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Cannot change Plasma settings", str(error))
+            return
+        self._drawn = None
+        self._refresh()
+        self.status.showMessage("Saved. Log out and back in for this change to take effect.", 10000)
 
     def _set_sharing(self, enabled):
         self.layout.share_gpu = enabled

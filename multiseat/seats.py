@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 
 from .discovery import usb_parent
+from .handoff import wait_release
 
 RULES = Path("/run/udev/rules.d/72-zz-multiseat.rules")
 STATE = Path("/run/multiseat/devices.json")
@@ -28,7 +29,8 @@ def match_for(device):
             return f'ATTRS{{serial}}=="{_q((parent / "serial").read_text().strip())}"'
     if not path.startswith("/sys/devices/"):
         return None
-    return f'DEVPATH=="{_q(path[4:])}*"'
+    base = _q(path[4:])
+    return f'DEVPATH=="{base}|{base}/*"'
 
 
 def assignments(layout):
@@ -75,14 +77,6 @@ def sync(layout, run=subprocess.run):
         old = {}
     RULES.parent.mkdir(parents=True, exist_ok=True)
     STATE.parent.mkdir(parents=True, exist_ok=True)
-    if new:
-        RULES.write_text(rules_text(new))
-    else:
-        RULES.unlink(missing_ok=True)
-    # Record the intended mapping before triggering events so rollback can
-    # undo even a partially completed move.
-    STATE.write_text(json.dumps(new))
-    run(["udevadm", "control", "--reload-rules"], check=True, timeout=5)
     cards = {}
     for match in set(old) | set(new):
         if not match.endswith('/drm/*"'):
@@ -96,13 +90,31 @@ def sync(layout, run=subprocess.run):
     moved = sorted({(new.get(k) or old[k])[1] for k in set(new) | set(old)
                     if (new.get(k) or ("seat0",))[0] != (old.get(k) or ("seat0",))[0]})
     moved = sorted(p for p in set(moved) | retry if p and Path(p).exists())
-    # remove+add, because compositors ignore a mere "change" of ID_SEAT
-    if moved:
-        for action in ("remove", "add"):
-            for path in moved:
-                run(["udevadm", "trigger", f"--parent-match={path}", f"--action={action}",
-                     *[f"--subsystem-match={s}" for s in SUBSYSTEMS]], check=True, timeout=8)
-            run(["udevadm", "settle", "--timeout=8"], check=True, timeout=10)
+
+    def trigger(action):
+        for path in moved:
+            run(["udevadm", "trigger", f"--parent-match={path}", f"--action={action}",
+                 *[f"--subsystem-match={s}" for s in SUBSYSTEMS]], check=True, timeout=8)
+        run(["udevadm", "settle", "--timeout=8"], check=True, timeout=10)
+
+    # The old desktop must see removal under the OLD rules, then have
+    # a chance to close the card before logind announces the new seat.
+    try:
+        if moved:
+            trigger("remove")
+            wait_release([card for card, (_, gpu) in cards.items() if gpu in moved])
+        # Rollback needs the attempted mapping even if adding the device fails.
+        STATE.write_text(json.dumps(new))
+        if new:
+            temp = RULES.with_suffix(".tmp")
+            temp.write_text(rules_text(new))
+            temp.replace(RULES)
+        else:
+            RULES.unlink(missing_ok=True)
+        run(["udevadm", "control", "--reload-rules"], check=True, timeout=5)
+    finally:
+        if moved:
+            trigger("add")
     for card, (seat, _) in cards.items():
         actual = drm_owner(card, run)
         if actual != seat:

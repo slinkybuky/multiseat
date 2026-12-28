@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import handoff
 from .backend import AppliedState, Executor, render_commands
 from .host import PACKAGES, PACKAGE_MANAGER_KEYS, detect
 from .model import Layout, LayoutError, system_layout_path
@@ -67,19 +68,33 @@ def _running(unit):
                           timeout=4, check=False).returncode == 0
 
 
-def _check_displays(plan, started):
+def _has_card(pid, node):
+    if not pid.isdigit() or pid == "0":
+        return False
+    for fd in Path(f"/proc/{pid}/fd").glob("*"):
+        try:
+            if os.readlink(fd) == node:
+                return True
+        except OSError:
+            continue  # The compositor may have closed this fd since glob().
+    return False
+
+
+def _check_displays(plan, started, since=None):
     """Wait for the actual compositor, not just systemd-run's exit status."""
     from .seats import drm_owner
     targets = [s for s in plan.seats.values() if s.managed and
                (s.unit in started or s.mode == "per_card")]
     if not targets:
         return []
+    since = time.time() if since is None else since
     stable = {}
     deadline = time.monotonic() + 8
     while True:
         errors = []
         for seat in targets:
-            hint = f"See journalctl -b -u {seat.unit}"
+            flag = "-t" if seat.mode == "per_card" and seat.seat_id != "seat0" else "-u"
+            hint = f"See journalctl -b {flag} {seat.unit}"
             if not _running(seat.unit):
                 stable.pop(seat.unit, None)
                 errors.append(f"{seat.name} is not running. {hint}")
@@ -93,8 +108,7 @@ def _check_displays(plan, started):
             pid = subprocess.check_output(["systemctl", "show", seat.unit, "-p", "MainPID",
                                            "--value"], text=True, timeout=3).strip()
             node = f"/dev/dri/{seat.card}"
-            if not pid.isdigit() or not any(str(fd.resolve()) == node
-                                            for fd in Path(f"/proc/{pid}/fd").glob("*")):
+            if not _has_card(pid, node):
                 errors.append(f"{seat.name} has not opened {node}. {hint}")
                 stable.pop(seat.unit, None)
                 continue
@@ -109,7 +123,14 @@ def _check_displays(plan, started):
                     stable[seat.unit] = (pid, now)
                 if now - stable[seat.unit][1] < 2:
                     errors.append(f"{seat.name} did not stay running on {node}. {hint}")
-        if not errors or time.monotonic() >= deadline:
+        if not errors:
+            return []
+        if time.monotonic() >= deadline:
+            for seat in targets:
+                if seat.unit in started and any(e.startswith(seat.name + " ") for e in errors):
+                    detail = handoff.failure(seat, since)
+                    if detail:
+                        errors.insert(0, f"{seat.name}: {detail}")
             return errors
         time.sleep(0.4)
 
@@ -161,7 +182,7 @@ def execute(verb: str, payload: dict[str, Any], *, dry_run: bool = False) -> dic
     if verb == "preview" or dry_run:
         filtered = filter_plan(plan, AppliedState.load().to_dict())
         from . import seats
-        filtered.actions = [x for x in filtered.actions if x.kind != "attach"]
+        filtered.actions = [x for x in filtered.actions if x.kind not in ("attach", "reload_udev")]
         commands = render_commands(filtered, host)
         commands += ["# runtime udev rules:", seats.rules_text(seats.assignments(layout))]
         return _result(plan.ok, log=commands, errors=[str(issue) for issue in plan.errors],
@@ -179,28 +200,40 @@ def execute(verb: str, payload: dict[str, Any], *, dry_run: bool = False) -> dic
                 del state["seats"][sid]
     filtered = plan if verb in ("boot", "teardown") else filter_plan(plan, state)
     executor = Executor(host, dry_run=False)
-    filtered.actions = [x for x in filtered.actions if x.kind != "attach"]
     from . import session
     if verb not in ("boot", "teardown"):
         filtered = session.keep_running(plan, filtered)
+    filtered.actions = [x for x in filtered.actions if x.kind not in ("attach", "reload_udev")]
     moved = []
     if filtered.ok:  # assign devices before compositors start
         from . import seats
         if verb == "teardown":
             layout.devices = []
         try:
+            executor.release_units(filtered)
             moved = seats.sync(layout)
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             return _result(False, errors=[f"Device switch failed: {error}"])
-    result = executor.apply(filtered)
+    since = time.time()
+    result = executor.apply(filtered, persist=False)
     if result.ok and verb != "teardown":
         started = {a.data["unit"] for a in filtered.actions if a.kind == "start_unit"}
         try:
-            for error in _check_displays(plan, started):
+            for error in _check_displays(plan, started, since):
                 result.fail(error)
         except (OSError, subprocess.SubprocessError) as error:
             result.fail(f"Could not verify the display switch: {error}")
+    if not result.ok and filtered.ok:
+        # Failed starts may still have Restart=always pending. Do not allow
+        # these units to reclaim a GPU when rollback reassigns it.
+        if filtered.units():
+            try:
+                subprocess.run(["systemctl", "stop", *reversed(filtered.units())],
+                               check=False, timeout=10)
+            except (OSError, subprocess.SubprocessError) as error:
+                result.fail(f"Could not stop failed units: {error}")
     if result.ok and verb == "teardown":
+        AppliedState().save()
         moved += session.audio(layout) + session.remove_guests()
     elif result.ok:
         state = AppliedState.from_dict(state_from_plan(plan))  # all units, not just restarted ones

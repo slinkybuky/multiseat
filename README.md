@@ -398,3 +398,21 @@ downgrading with an older installer using
 The standalone CLI installer accepts `--auto-updates` and `--no-auto-updates`.
 An explicit `--cli --this-version` defaults to disabling updates. AUR installs
 continue to use the system package manager.
+
+### Dedicated GPU stays busy
+
+If the extra display freezes, let the confirmation timer revert the layout.
+For the first extra seat, inspect the compositor output with
+`journalctl -b -t multiseat-seat1` and service events with
+`journalctl -b -u multiseat-seat1`. The manager activates the new PAM session
+on its assigned seat before launching the compositor. It will not switch
+away from another active user to take the display.
+
+If Plasma still holds the other card, the seat layout panel offers **Use only
+… for Plasma at next login**. Verify that it names the GPU connected to the
+monitor you want to keep on the main desktop. Save your work and log out and
+back in. The second display can stay blank until you start its seat. This
+per-user setting is separate from the 60-second layout rollback. To undo,
+choose **Restore all GPUs to Plasma at next login** and log in again. The
+managed file is `$XDG_CONFIG_HOME/plasma-workspace/env/90-multiseat-gpu.sh`
+(usually under `~/.config`). Remove that file to undo from a text console.
